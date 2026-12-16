@@ -1,5 +1,12 @@
 import PDFDocument from 'pdfkit';
 import { format } from 'date-fns';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const LOGO_PATH = path.resolve(__dirname, '../../public/favicon-192x192.png');
 
 /**
  * Generate unique collision-safe receipt number (HF-2026-XXXXXX)
@@ -25,17 +32,26 @@ function safeFormatDate(dateVal, formatStr = 'dd MMM yyyy') {
 }
 
 /**
- * Generate PDF buffer for HabitForge Payment Receipt using pdfkit
+ * Format currency amount cleanly without inventing tax lines
+ */
+function formatMoney(amount, currency = 'INR') {
+  const num = Number(amount);
+  const formatted = Number.isFinite(num) ? num.toFixed(2) : String(amount || '0.00');
+  return `${currency || 'INR'} ${formatted}`;
+}
+
+/**
+ * Generate a polished, print-friendly A4 PDF Payment Receipt using pdfkit
  */
 export function generateReceiptPdfBuffer({
   receiptNumber = 'HF-2026',
   userName = 'HabitForge User',
   userEmail = 'N/A',
-  planName = 'HabitForge Premium — 30 Days',
+  planName = 'HabitForge Pro — 30 Days',
   amount = 99,
   currency = 'INR',
   paymentStatus = 'paid',
-  paymentMethod = 'UPI / Card / Netbanking',
+  paymentMethod = '',
   razorpayPaymentId = 'N/A',
   razorpayOrderId = 'N/A',
   paymentDate = new Date(),
@@ -44,202 +60,338 @@ export function generateReceiptPdfBuffer({
 }) {
   return new Promise((resolve, reject) => {
     try {
-      const doc = new PDFDocument({ margin: 40, size: 'A4' });
+      const doc = new PDFDocument({ margin: 48, size: 'A4' });
       const buffers = [];
 
       doc.on('data', (chunk) => buffers.push(chunk));
       doc.on('end', () => resolve(Buffer.concat(buffers)));
       doc.on('error', (err) => reject(err));
 
-      const statusUpper = (paymentStatus || 'paid').toUpperCase();
+      const pageWidth = 595.28;
+      const margin = 48;
+      const contentWidth = pageWidth - margin * 2; // 499.28
+
+      const palette = {
+        purple: '#6d28d9',
+        purpleDark: '#4c1d95',
+        purpleSoft: '#f5f3ff',
+        purpleBorder: '#ddd6fe',
+        textPrimary: '#0f172a',
+        textSecondary: '#475569',
+        textMuted: '#64748b',
+        border: '#e2e8f0',
+        surface: '#f8fafc',
+        successText: '#047857',
+        successBg: '#ecfdf5',
+        successBorder: '#a7f3d0',
+        dangerText: '#b91c1c',
+        dangerBg: '#fef2f2',
+        dangerBorder: '#fecaca',
+        warnText: '#b45309',
+        warnBg: '#fffbeb',
+        warnBorder: '#fde68a',
+      };
+
+      const statusUpper = String(paymentStatus || 'paid').toUpperCase();
       const isPaid = statusUpper === 'PAID';
       const isFailed = statusUpper === 'FAILED';
 
-      // 1. Top Brand Header Banner (Dark Theme)
-      doc
-        .rect(0, 0, 595.28, 95)
-        .fill('#131316');
-
-      doc
-        .fillColor('#d0bcff')
-        .fontSize(22)
-        .font('Helvetica-Bold')
-        .text('HABITFORGE', 40, 25);
-
-      doc
-        .fillColor('#cbc3d7')
-        .fontSize(9)
-        .font('Helvetica')
-        .text('OFFICIAL PAYMENT RECEIPT', 40, 52);
-
       const formattedPaymentDate = safeFormatDate(paymentDate, 'dd MMM yyyy');
+      const paymentDateTimeStr = safeFormatDate(paymentDate, 'dd MMM yyyy, HH:mm');
+      const startStr = safeFormatDate(premiumStartedAt, 'dd MMM yyyy');
+      const expiryStr = safeFormatDate(premiumExpiresAt, 'dd MMM yyyy');
+      const amountDisplay = formatMoney(amount, currency);
+
+      // 1. Top Purple Brand Accent Bar
+      doc.rect(0, 0, pageWidth, 6).fill(palette.purple);
+
+      // 2. Header: Logo/Wordmark (Left) + PAYMENT RECEIPT Metadata (Right)
+      const headerTop = 36;
+      let brandTextX = margin;
+
+      if (fs.existsSync(LOGO_PATH)) {
+        try {
+          doc.image(LOGO_PATH, margin, headerTop, { width: 32, height: 32 });
+          brandTextX = margin + 42;
+        } catch {
+          // Gracefully fall back to text-only wordmark
+        }
+      }
+
       doc
-        .fillColor('#ffffff')
-        .fontSize(10)
+        .fillColor(palette.textPrimary)
         .font('Helvetica-Bold')
-        .text(`Receipt #: ${receiptNumber}`, 340, 30, { align: 'right', width: 215 })
-        .fillColor('#cbc3d7')
+        .fontSize(20)
+        .text('HabitForge', brandTextX, headerTop + 1, { width: 220 });
+
+      doc
+        .fillColor(palette.purple)
+        .font('Helvetica-Bold')
+        .fontSize(8.5)
+        .text('PRO SUBSCRIPTION', brandTextX, headerTop + 24, { width: 220 });
+
+      const rightColX = pageWidth - margin - 210;
+      doc
+        .fillColor(palette.purple)
+        .font('Helvetica-Bold')
+        .fontSize(14)
+        .text('PAYMENT RECEIPT', rightColX, headerTop, { align: 'right', width: 210 });
+
+      doc
+        .fillColor(palette.textSecondary)
         .font('Helvetica')
-        .text(`Date: ${formattedPaymentDate}`, 340, 46, { align: 'right', width: 215 });
-
-      // 2. Status & Amount Banner Box
-      const bannerBg = isPaid ? '#064e3b' : isFailed ? '#7f1d1d' : '#78350f';
-      const bannerBorder = isPaid ? '#10b981' : isFailed ? '#ef4444' : '#f59e0b';
-      const statusText = isPaid ? 'PAYMENT STATUS: PAID ✓' : isFailed ? 'PAYMENT STATUS: FAILED ✗' : `PAYMENT STATUS: ${statusUpper}`;
+        .fontSize(9.5)
+        .text(`Receipt #: ${receiptNumber}`, rightColX, headerTop + 20, { align: 'right', width: 210 });
 
       doc
-        .rect(40, 115, 515.28, 42)
-        .fillAndStroke('#1f1f22', bannerBorder);
-
-      doc
-        .fillColor(bannerBorder)
-        .fontSize(12)
-        .font('Helvetica-Bold')
-        .text(statusText, 55, 130);
-
-      doc
-        .fillColor('#ffffff')
-        .fontSize(13)
-        .font('Helvetica-Bold')
-        .text(`₹${amount} ${currency}`, 340, 129, { align: 'right', width: 200 });
-
-      // 3. Customer Information Section
-      let currentY = 175;
-
-      doc
-        .fillColor('#a078ff')
-        .fontSize(11)
-        .font('Helvetica-Bold')
-        .text('CUSTOMER INFORMATION', 40, currentY);
-
-      currentY += 16;
-      doc.moveTo(40, currentY).lineTo(555, currentY).strokeColor('#353438').lineWidth(1).stroke();
-
-      currentY += 10;
-      doc
-        .fillColor('#8a8494')
-        .fontSize(9)
+        .fillColor(palette.textMuted)
         .font('Helvetica')
-        .text('Customer Name:', 40, currentY)
-        .fillColor('#131316')
-        .font('Helvetica-Bold')
-        .text(userName || 'HabitForge User', 160, currentY, { width: 380, lineBreak: false });
-
-      currentY += 16;
-      doc
-        .fillColor('#8a8494')
-        .font('Helvetica')
-        .text('Customer Email:', 40, currentY)
-        .fillColor('#131316')
-        .font('Helvetica-Bold')
-        .text(userEmail || 'N/A', 160, currentY, { width: 380, lineBreak: false });
-
-      // 4. Transaction Details Section
-      currentY += 30;
-      doc
-        .fillColor('#a078ff')
-        .fontSize(11)
-        .font('Helvetica-Bold')
-        .text('TRANSACTION DETAILS', 40, currentY);
-
-      currentY += 16;
-      doc.moveTo(40, currentY).lineTo(555, currentY).strokeColor('#353438').lineWidth(1).stroke();
-
-      const paymentDateTimeStr = safeFormatDate(paymentDate, 'dd MMMM yyyy, HH:mm:ss');
-      const startStr = safeFormatDate(premiumStartedAt, 'dd MMMM yyyy');
-      const expiryStr = safeFormatDate(premiumExpiresAt, 'dd MMMM yyyy');
-
-      const details = [
-        ['Selected Plan:', planName],
-        ['Payment Method:', paymentMethod || 'UPI / Card / Online'],
-        ['Razorpay Payment ID:', razorpayPaymentId || 'N/A'],
-        ['Razorpay Order ID:', razorpayOrderId || 'N/A'],
-        ['Transaction Date & Time:', paymentDateTimeStr],
-        ['Premium Access Period:', isPaid ? `${startStr} to ${expiryStr}` : 'N/A'],
-      ];
-
-      details.forEach(([label, value]) => {
-        currentY += 16;
-        doc
-          .fillColor('#64748b')
-          .fontSize(9)
-          .font('Helvetica')
-          .text(label, 40, currentY)
-          .fillColor('#0f172a')
-          .font('Helvetica-Bold')
-          .text(value, 200, currentY, { width: 345, lineBreak: false });
-      });
-
-      // 5. Itemized Breakdown Table
-      currentY += 35;
-      doc
-        .rect(40, currentY, 515.28, 24)
-        .fill('#f1f5f9');
-
-      doc
-        .fillColor('#334155')
         .fontSize(9)
-        .font('Helvetica-Bold')
-        .text('Item Description', 50, currentY + 7)
-        .text('Duration', 330, currentY + 7)
-        .text('Amount Paid', 450, currentY + 7, { align: 'right', width: 95 });
+        .text(`Date: ${formattedPaymentDate}`, rightColX, headerTop + 34, { align: 'right', width: 210 });
 
-      currentY += 30;
+      // Divider under header
+      let cursorY = 98;
       doc
-        .fillColor('#0f172a')
-        .fontSize(9)
-        .font('Helvetica')
-        .text('HabitForge Premium (Unlimited Habits, 365d Heatmap, CSV Export)', 50, currentY, { width: 270 })
-        .text('30 Days', 330, currentY)
-        .font('Helvetica-Bold')
-        .text(`₹${amount}.00`, 450, currentY, { align: 'right', width: 95 });
+        .moveTo(margin, cursorY)
+        .lineTo(pageWidth - margin, cursorY)
+        .strokeColor(palette.border)
+        .lineWidth(1)
+        .stroke();
 
-      currentY += 22;
-      doc.moveTo(40, currentY).lineTo(555, currentY).strokeColor('#cbd5e1').stroke();
+      // 3. Payment Status & Amount Summary Banner
+      cursorY += 18;
+      const statusColors = isPaid
+        ? { bg: palette.successBg, border: palette.successBorder, text: palette.successText, label: 'PAYMENT SUCCESSFUL' }
+        : isFailed
+        ? { bg: palette.dangerBg, border: palette.dangerBorder, text: palette.dangerText, label: 'PAYMENT FAILED' }
+        : { bg: palette.warnBg, border: palette.warnBorder, text: palette.warnText, label: `STATUS: ${statusUpper}` };
 
-      currentY += 12;
       doc
-        .fillColor('#0f172a')
-        .fontSize(10)
-        .font('Helvetica-Bold')
-        .text('Total Paid:', 330, currentY)
-        .fillColor('#6d28d9')
-        .fontSize(11)
-        .text(`₹${amount}.00 ${currency}`, 430, currentY, { align: 'right', width: 115 });
+        .roundedRect(margin, cursorY, contentWidth, 62, 8)
+        .fillAndStroke(palette.purpleSoft, palette.purpleBorder);
 
-      // 6. Included Features Summary
-      currentY += 40;
+      // Status Pill
       doc
-        .fillColor('#334155')
-        .fontSize(9)
-        .font('Helvetica-Bold')
-        .text('INCLUDED PREMIUM BENEFITS:', 40, currentY);
+        .roundedRect(margin + 16, cursorY + 18, 138, 24, 12)
+        .fillAndStroke(statusColors.bg, statusColors.border);
 
-      currentY += 14;
-      const benefits = [
-        '✓ Unlimited Active Habit Slots',
-        '✓ 365-Day Activity Heatmap & Analytics',
-        '✓ CSV Data Export Capability',
-        '✓ PRO Crown Badge on Leaderboards',
-      ];
-
-      benefits.forEach((b) => {
-        doc
-          .fillColor('#475569')
-          .fontSize(8.5)
-          .font('Helvetica')
-          .text(b, 50, currentY);
-        currentY += 13;
-      });
-
-      // 7. Footer
       doc
+        .fillColor(statusColors.text)
+        .font('Helvetica-Bold')
+        .fontSize(8.5)
+        .text(statusColors.label, margin + 16, cursorY + 26, { width: 138, align: 'center' });
+
+      // Amount Paid (Right)
+      doc
+        .fillColor(palette.textMuted)
+        .font('Helvetica-Bold')
         .fontSize(8)
-        .fillColor('#94a3b8')
+        .text('AMOUNT PAID', pageWidth - margin - 220, cursorY + 14, { width: 204, align: 'right' });
+
+      doc
+        .fillColor(palette.textPrimary)
+        .font('Helvetica-Bold')
+        .fontSize(18)
+        .text(amountDisplay, pageWidth - margin - 220, cursorY + 26, { width: 204, align: 'right' });
+
+      // 4. Two-Column Section: Billed To (Left) & Transaction Details (Right)
+      cursorY += 84;
+      const colGap = 24;
+      const leftColWidth = 225;
+      const rightDetailsX = margin + leftColWidth + colGap;
+      const rightColWidth = contentWidth - leftColWidth - colGap;
+
+      // Left Column: Billed To
+      let leftY = cursorY;
+      doc
+        .fillColor(palette.purple)
+        .font('Helvetica-Bold')
+        .fontSize(9)
+        .text('BILLED TO', margin, leftY, { width: leftColWidth });
+
+      leftY += 16;
+      doc
+        .fillColor(palette.textPrimary)
+        .font('Helvetica-Bold')
+        .fontSize(10.5)
+        .text(userName || 'HabitForge User', margin, leftY, { width: leftColWidth });
+      leftY = doc.y + 4;
+
+      doc
+        .fillColor(palette.textSecondary)
         .font('Helvetica')
-        .text('Thank you for choosing HabitForge! This is a system-generated official payment receipt.', 40, 760, {
+        .fontSize(9.5)
+        .text(userEmail || 'N/A', margin, leftY, { width: leftColWidth });
+      leftY = doc.y;
+
+      // Right Column: Transaction Details
+      let rightY = cursorY;
+      doc
+        .fillColor(palette.purple)
+        .font('Helvetica-Bold')
+        .fontSize(9)
+        .text('TRANSACTION DETAILS', rightDetailsX, rightY, { width: rightColWidth });
+
+      rightY += 16;
+      const txRows = [
+        ['Payment Date', paymentDateTimeStr],
+        ['Razorpay Payment ID', razorpayPaymentId || 'N/A'],
+        ['Razorpay Order ID', razorpayOrderId || 'N/A'],
+      ];
+
+      const cleanMethod = typeof paymentMethod === 'string' ? paymentMethod.trim() : '';
+      if (cleanMethod && cleanMethod.toLowerCase() !== 'n/a') {
+        txRows.push(['Payment Method', cleanMethod]);
+      }
+
+      const labelWidth = 108;
+      const valueWidth = rightColWidth - labelWidth;
+
+      txRows.forEach(([label, value]) => {
+        const rowStartY = rightY;
+        doc
+          .fillColor(palette.textMuted)
+          .font('Helvetica')
+          .fontSize(9)
+          .text(label, rightDetailsX, rowStartY, { width: labelWidth });
+        const labelEnd = doc.y;
+
+        doc
+          .fillColor(palette.textPrimary)
+          .font('Helvetica-Bold')
+          .fontSize(9)
+          .text(String(value), rightDetailsX + labelWidth, rowStartY, { width: valueWidth });
+        const valEnd = doc.y;
+
+        rightY = Math.max(labelEnd, valEnd) + 5;
+      });
+
+      // Advance below whichever column is taller (prevents overlap on long names/emails)
+      cursorY = Math.max(leftY, rightY) + 22;
+
+      // 5. Subscription Validity Box
+      doc
+        .roundedRect(margin, cursorY, contentWidth, 64, 8)
+        .fillAndStroke(palette.surface, palette.border);
+
+      doc
+        .fillColor(palette.purple)
+        .font('Helvetica-Bold')
+        .fontSize(9)
+        .text('SUBSCRIPTION DETAILS', margin + 16, cursorY + 12, { width: contentWidth - 32 });
+
+      const subColW = (contentWidth - 32) / 3;
+      const subRowY = cursorY + 29;
+
+      doc
+        .fillColor(palette.textMuted)
+        .font('Helvetica')
+        .fontSize(8)
+        .text('PLAN', margin + 16, subRowY, { width: subColW })
+        .text('START DATE', margin + 16 + subColW, subRowY, { width: subColW })
+        .text('EXPIRY DATE', margin + 16 + subColW * 2, subRowY, { width: subColW });
+
+      doc
+        .fillColor(palette.textPrimary)
+        .font('Helvetica-Bold')
+        .fontSize(9.5)
+        .text(planName || 'HabitForge Pro — 30 Days', margin + 16, subRowY + 12, { width: subColW - 8 })
+        .text(isPaid ? startStr : 'N/A', margin + 16 + subColW, subRowY + 12, { width: subColW - 8 })
+        .text(isPaid ? expiryStr : 'N/A', margin + 16 + subColW * 2, subRowY + 12, { width: subColW - 8 });
+
+      cursorY += 86;
+
+      // 6. Itemised Description Table
+      doc
+        .roundedRect(margin, cursorY, contentWidth, 26, 4)
+        .fill(palette.purpleSoft);
+
+      doc
+        .fillColor(palette.purpleDark)
+        .font('Helvetica-Bold')
+        .fontSize(9)
+        .text('DESCRIPTION', margin + 12, cursorY + 8, { width: 280 })
+        .text('DURATION', margin + 300, cursorY + 8, { width: 80 })
+        .text('AMOUNT', pageWidth - margin - 112, cursorY + 8, { width: 100, align: 'right' });
+
+      cursorY += 36;
+      const itemStartY = cursorY;
+
+      doc
+        .fillColor(palette.textPrimary)
+        .font('Helvetica-Bold')
+        .fontSize(9.5)
+        .text(planName || 'HabitForge Pro — 30 Days', margin + 12, itemStartY, { width: 280 });
+      const titleEndY = doc.y + 3;
+
+      doc
+        .fillColor(palette.textSecondary)
+        .font('Helvetica')
+        .fontSize(8.5)
+        .text('Unlimited active habits, 365-day activity heatmap, extended analytics, and CSV data export.', margin + 12, titleEndY, { width: 280 });
+      const descEndY = doc.y;
+
+      doc
+        .fillColor(palette.textPrimary)
+        .font('Helvetica')
+        .fontSize(9.5)
+        .text('30 Days', margin + 300, itemStartY, { width: 80 });
+
+      doc
+        .fillColor(palette.textPrimary)
+        .font('Helvetica-Bold')
+        .fontSize(9.5)
+        .text(amountDisplay, pageWidth - margin - 122, itemStartY, { width: 110, align: 'right' });
+
+      cursorY = Math.max(descEndY, itemStartY + 20) + 16;
+
+      doc
+        .moveTo(margin, cursorY)
+        .lineTo(pageWidth - margin, cursorY)
+        .strokeColor(palette.border)
+        .lineWidth(1)
+        .stroke();
+
+      cursorY += 14;
+
+      // Total Paid Row
+      doc
+        .fillColor(palette.textSecondary)
+        .font('Helvetica-Bold')
+        .fontSize(10)
+        .text('Total Paid', margin + 280, cursorY, { width: 100, align: 'right' });
+
+      doc
+        .fillColor(palette.purple)
+        .font('Helvetica-Bold')
+        .fontSize(12)
+        .text(amountDisplay, pageWidth - margin - 122, cursorY - 1, { width: 110, align: 'right' });
+
+      // 7. Professional Thank-You Footer
+      const footerY = Math.max(cursorY + 56, 742);
+      doc
+        .moveTo(margin, footerY)
+        .lineTo(pageWidth - margin, footerY)
+        .strokeColor(palette.border)
+        .lineWidth(0.75)
+        .stroke();
+
+      doc
+        .fillColor(palette.textSecondary)
+        .font('Helvetica-Bold')
+        .fontSize(9)
+        .text('Thank you for choosing HabitForge.', margin, footerY + 12, {
           align: 'center',
-          width: 515,
+          width: contentWidth,
+        });
+
+      doc
+        .fillColor(palette.textMuted)
+        .font('Helvetica')
+        .fontSize(8)
+        .text('This is a computer-generated payment receipt for your HabitForge Pro subscription.', margin, footerY + 26, {
+          align: 'center',
+          width: contentWidth,
         });
 
       doc.end();

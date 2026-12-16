@@ -2,7 +2,7 @@ import { BrevoClient } from '@getbrevo/brevo';
 import nodemailer from 'nodemailer';
 import { format } from 'date-fns';
 import { generateReceiptPdfBuffer, generateReceiptNumber } from './receiptService.js';
-import { getPremiumActivatedEmailHtml } from '../emails/premiumActivated.js';
+import { getPremiumActivatedEmailHtml, getPremiumActivatedEmailText } from '../emails/premiumActivated.js';
 import { getPaymentReceiptEmailHtml } from '../emails/paymentReceipt.js';
 import { getPaymentFailedEmailHtml } from '../emails/paymentFailed.js';
 import { getPremiumExpiredEmailHtml } from '../emails/premiumExpired.js';
@@ -37,7 +37,7 @@ function createBrevoSmtpTransporter() {
 /**
  * Unified Brevo Email Dispatcher (Strict Single Transport Execution)
  */
-export async function sendEmail({ to, subject, html, attachments = [], userName = '' }) {
+export async function sendEmail({ to, subject, html, text, attachments = [], userName = '' }) {
   const provider = process.env.EMAIL_PROVIDER || 'brevo';
   const transport = (process.env.EMAIL_TRANSPORT || 'api').toLowerCase();
   const senderName = process.env.BREVO_SENDER_NAME || 'HabitForge';
@@ -51,6 +51,7 @@ export async function sendEmail({ to, subject, html, attachments = [], userName 
         const payload = {
           subject,
           htmlContent: html,
+          ...(text ? { textContent: text } : {}),
           sender: { name: senderName, email: senderEmail },
           to: [{ email: to, name: userName || 'HabitForge Champion' }],
         };
@@ -89,6 +90,7 @@ export async function sendEmail({ to, subject, html, attachments = [], userName 
         to,
         subject,
         html,
+        ...(text ? { text } : {}),
         attachments,
       });
       console.log(`[Email Service - Brevo SMTP] Sent email to ${to} (MessageID: ${info.messageId})`);
@@ -127,13 +129,17 @@ export async function sendPremiumConfirmationEmail({ user, payment, force = fals
 
     console.log(`[EMAIL] Preparing email for recipient: ${user.email}`);
 
+    const planName = 'HabitForge Pro — 30 Days';
+    const currency = payment.currency || 'INR';
+    const amount = payment.amount || 99;
+
     const pdfBuffer = await generateReceiptPdfBuffer({
       receiptNumber: payment.receiptNumber,
       userName,
       userEmail: user.email,
-      planName: 'HabitForge Premium — 30 Days',
-      amount: payment.amount || 99,
-      currency: payment.currency || 'INR',
+      planName,
+      amount,
+      currency,
       paymentStatus: payment.status || 'paid',
       paymentMethod: payment.paymentMethod || 'UPI / Online Checkout',
       razorpayPaymentId: payment.razorpayPaymentId || 'N/A',
@@ -146,23 +152,30 @@ export async function sendPremiumConfirmationEmail({ user, payment, force = fals
     payment.receiptGeneratedAt = new Date();
     console.log(`[RECEIPT] PDF Receipt generated cleanly (Receipt #: ${payment.receiptNumber})`);
 
-    const html = getPremiumActivatedEmailHtml({
+    const emailData = {
       userName,
-      amount: payment.amount || 99,
+      receiptNumber: payment.receiptNumber,
+      amount,
+      currency,
+      planName,
       razorpayPaymentId: payment.razorpayPaymentId || 'N/A',
       razorpayOrderId: payment.razorpayOrderId || 'N/A',
       paymentDateStr,
       startedDateStr,
       expiresDateStr,
-    });
+    };
+
+    const html = getPremiumActivatedEmailHtml(emailData);
+    const text = getPremiumActivatedEmailText(emailData);
 
     const attachmentFilename = `HabitForge-Payment-Receipt-${payment.receiptNumber}.pdf`;
 
     const result = await sendEmail({
       to: user.email,
       userName,
-      subject: 'HabitForge Premium Activated 🎉',
+      subject: 'Your HabitForge Pro payment receipt',
       html,
+      text,
       attachments: [
         {
           filename: attachmentFilename,
