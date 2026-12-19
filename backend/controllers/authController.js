@@ -3,6 +3,10 @@ import { User } from '../models/User.js';
 import { Notification } from '../models/Notification.js';
 import { isMongoConnected, inMemoryDB } from '../config/inMemoryStore.js';
 import { checkAndUpdateUserPremiumStatus } from '../utils/subscriptionUtils.js';
+import {
+  verifyGoogleIdToken,
+  GoogleTokenVerificationError,
+} from '../utils/googleAuthUtils.js';
 
 const MASTER_ADMIN_EMAIL = 'sahiljadhav7414@gmail.com';
 
@@ -13,6 +17,184 @@ const generateToken = (id, role = 'user') => {
     { expiresIn: '30d' }
   );
 };
+
+const formatAuthUser = (user, { isPremium, premiumExpiresAt }) => ({
+  id: user._id || user.id,
+  name: user.name,
+  email: user.email,
+  avatar: user.avatar || null,
+  role: user.role || 'user',
+  status: user.status || 'active',
+  xp: user.xp || 0,
+  level: user.level || 1,
+  badges: user.badges || [],
+  isPremium,
+  premiumExpiresAt,
+  timezone: user.timezone || 'UTC',
+  theme: user.theme || 'dark',
+  notificationPreferences: user.notificationPreferences || {
+    emailNotifications: true,
+    streakAlerts: true,
+  },
+});
+
+const resolveOrCreateGoogleUser = async ({ googleId, email, name, picture }) => {
+  const cleanEmail = email.toLowerCase().trim();
+  const isMasterAdmin = cleanEmail === MASTER_ADMIN_EMAIL.toLowerCase();
+  const assignedRole = isMasterAdmin ? 'admin' : 'user';
+
+  if (isMongoConnected()) {
+    let user = await User.findOne({ googleId });
+
+    if (!user) {
+      user = await User.findOne({ email: cleanEmail });
+      if (user) {
+        if (user.googleId && user.googleId !== googleId) {
+          throw new GoogleTokenVerificationError(
+            'This email is already linked to a different Google account.',
+            409
+          );
+        }
+        user.googleId = googleId;
+        user.authProvider = 'google';
+        if (isMasterAdmin) user.role = 'admin';
+        if (!user.role) user.role = assignedRole;
+        if (!user.status) user.status = 'active';
+        if (!user.avatar && picture) user.avatar = picture;
+        await user.save();
+      } else {
+        user = await User.create({
+          name: name || 'Google User',
+          email: cleanEmail,
+          avatar: picture || null,
+          googleId,
+          authProvider: 'google',
+          role: assignedRole,
+          status: 'active',
+          xp: 0,
+          level: 1,
+          badges: [],
+          isPremium: false,
+        });
+
+        await Notification.create({
+          userId: user._id,
+          type: 'system',
+          title: `Welcome to HabitForge, ${user.name}! 🚀`,
+          message:
+            'Start forging your daily routine! Click "+ NEW HABIT" on the Dashboard to create your first habit.',
+        });
+      }
+    } else if (isMasterAdmin && user.role !== 'admin') {
+      user.role = 'admin';
+      await user.save();
+    }
+
+    return user;
+  }
+
+  let user = inMemoryDB.users.find((u) => u.googleId === googleId);
+  if (!user) {
+    user = inMemoryDB.users.find((u) => u.email?.toLowerCase() === cleanEmail);
+    if (user) {
+      if (user.googleId && user.googleId !== googleId) {
+        throw new GoogleTokenVerificationError(
+          'This email is already linked to a different Google account.',
+          409
+        );
+      }
+      user.googleId = googleId;
+      user.authProvider = 'google';
+      if (isMasterAdmin) user.role = 'admin';
+      if (!user.avatar && picture) user.avatar = picture;
+    } else {
+      const newId = `user_g_${Date.now()}`;
+      user = {
+        _id: newId,
+        id: newId,
+        name: name || 'Google User',
+        email: cleanEmail,
+        avatar: picture || null,
+        googleId,
+        authProvider: 'google',
+        role: assignedRole,
+        status: 'active',
+        xp: 0,
+        level: 1,
+        badges: [],
+        isPremium: false,
+        timezone: 'UTC',
+        theme: 'dark',
+        notificationPreferences: { emailNotifications: true, streakAlerts: true },
+      };
+      inMemoryDB.users.push(user);
+      if (!inMemoryDB.notifications) inMemoryDB.notifications = [];
+      inMemoryDB.notifications.unshift({
+        _id: `notif_${Date.now()}`,
+        id: `notif_${Date.now()}`,
+        userId: newId,
+        type: 'system',
+        title: `Welcome to HabitForge, ${user.name}! 🚀`,
+        message:
+          'Start forging your daily routine! Click "+ NEW HABIT" on the Dashboard to create your first habit.',
+        read: false,
+        createdAt: new Date(),
+      });
+    }
+  } else if (isMasterAdmin && user.role !== 'admin') {
+    user.role = 'admin';
+  }
+
+  return user;
+};
+
+// @desc    Verify native Android Google ID token & return { token, user }
+// @route   POST /api/auth/google/mobile
+export const createGoogleMobileAuthHandler = ({
+  verifyToken = verifyGoogleIdToken,
+} = {}) => {
+  return async (req, res) => {
+    try {
+      const { idToken } = req.body || {};
+      if (typeof idToken !== 'string' || !idToken.trim()) {
+        return res.status(400).json({ message: 'Google ID token is required' });
+      }
+
+      const clientId = process.env.GOOGLE_CLIENT_ID;
+      if (!clientId) {
+        return res
+          .status(500)
+          .json({ message: 'Google authentication is not configured' });
+      }
+
+      const claims = await verifyToken(idToken, { expectedAudience: clientId });
+      const user = await resolveOrCreateGoogleUser(claims);
+
+      if (user.status === 'blocked') {
+        return res.status(403).json({
+          message: 'Your account has been blocked by an administrator.',
+        });
+      }
+
+      const { isPremium, premiumExpiresAt } =
+        await checkAndUpdateUserPremiumStatus(user);
+
+      return res.json({
+        token: generateToken(user._id || user.id, user.role || 'user'),
+        user: formatAuthUser(user, { isPremium, premiumExpiresAt }),
+      });
+    } catch (error) {
+      if (error instanceof GoogleTokenVerificationError) {
+        return res.status(error.statusCode).json({ message: error.message });
+      }
+      return res
+        .status(500)
+        .json({ message: 'Google authentication failed. Please try again.' });
+    }
+  };
+};
+
+export const googleMobileAuth = createGoogleMobileAuthHandler();
 
 // @desc    Initiate Google OAuth Authorization Flow
 // @route   GET /api/auth/google
@@ -81,84 +263,12 @@ export const googleCallback = async (req, res) => {
       return res.redirect(`${frontendUrl}/login?error=${encodeURIComponent('Failed to fetch Google profile')}`);
     }
 
-    const { sub: googleId, email, name, picture } = googleUser;
-    const cleanEmail = email.toLowerCase().trim();
-    const isMasterAdmin = cleanEmail === MASTER_ADMIN_EMAIL.toLowerCase();
-    const assignedRole = isMasterAdmin ? 'admin' : 'user';
-
-    let user;
-
-    if (isMongoConnected()) {
-      user = await User.findOne({ googleId });
-
-      if (!user) {
-        user = await User.findOne({ email: cleanEmail });
-        if (user) {
-          user.googleId = googleId;
-          user.authProvider = 'google';
-          if (isMasterAdmin) user.role = 'admin';
-          if (!user.role) user.role = assignedRole;
-          if (!user.status) user.status = 'active';
-          if (!user.avatar && picture) user.avatar = picture;
-          await user.save();
-        } else {
-          user = await User.create({
-            name: name || 'Google User',
-            email: cleanEmail,
-            avatar: picture || null,
-            googleId,
-            authProvider: 'google',
-            role: assignedRole,
-            status: 'active',
-            xp: 0,
-            level: 1,
-            badges: [],
-            isPremium: false,
-          });
-
-          await Notification.create({
-            userId: user._id,
-            type: 'system',
-            title: `Welcome to HabitForge, ${user.name}! 🚀`,
-            message: 'Start forging your daily routine! Click "+ NEW HABIT" on the Dashboard to create your first habit.',
-          });
-        }
-      } else {
-        if (isMasterAdmin && user.role !== 'admin') {
-          user.role = 'admin';
-          await user.save();
-        }
-      }
-    } else {
-      user = inMemoryDB.users.find((u) => u.googleId === googleId || u.email?.toLowerCase() === cleanEmail);
-      if (!user) {
-        const newId = `user_g_${Date.now()}`;
-        user = {
-          _id: newId,
-          id: newId,
-          name: name || 'Google User',
-          email: cleanEmail,
-          avatar: picture || null,
-          googleId,
-          authProvider: 'google',
-          role: assignedRole,
-          status: 'active',
-          xp: 0,
-          level: 1,
-          badges: [],
-          isPremium: false,
-          timezone: 'UTC',
-          theme: 'dark',
-          notificationPreferences: { emailNotifications: true, streakAlerts: true },
-        };
-        inMemoryDB.users.push(user);
-      } else {
-        user.googleId = googleId;
-        user.authProvider = 'google';
-        if (isMasterAdmin) user.role = 'admin';
-        if (!user.avatar && picture) user.avatar = picture;
-      }
-    }
+    const user = await resolveOrCreateGoogleUser({
+      googleId: googleUser.sub,
+      email: googleUser.email,
+      name: googleUser.name,
+      picture: googleUser.picture,
+    });
 
     if (user.status === 'blocked') {
       return res.redirect(`${frontendUrl}/login?error=${encodeURIComponent('Your account has been blocked by an administrator.')}`);
