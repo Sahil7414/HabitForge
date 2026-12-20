@@ -70,6 +70,8 @@ export const getDashboardSummary = async (req, res) => {
           badges: targetUser.badges,
           isPremium,
           premiumExpiresAt,
+          isCancelled: !!targetUser.isCancelled,
+          cancelledAt: targetUser.cancelledAt || null,
           timezone: targetUser.timezone || 'UTC',
           theme: targetUser.theme || 'dark',
           notificationPreferences: targetUser.notificationPreferences || { emailNotifications: true, streakAlerts: true },
@@ -122,6 +124,8 @@ export const getDashboardSummary = async (req, res) => {
           badges: req.user.badges || [],
           isPremium,
           premiumExpiresAt,
+          isCancelled: !!req.user.isCancelled,
+          cancelledAt: req.user.cancelledAt || null,
           timezone: req.user.timezone || 'UTC',
           theme: req.user.theme || 'dark',
           notificationPreferences: req.user.notificationPreferences || { emailNotifications: true, streakAlerts: true },
@@ -186,6 +190,8 @@ export const getUserProfile = async (req, res) => {
           badges: user.badges,
           isPremium,
           premiumExpiresAt,
+          isCancelled: !!user.isCancelled,
+          cancelledAt: user.cancelledAt || null,
           timezone: user.timezone || 'UTC',
           theme: user.theme || 'dark',
           notificationPreferences: user.notificationPreferences || { emailNotifications: true, streakAlerts: true },
@@ -219,6 +225,8 @@ export const getUserProfile = async (req, res) => {
           badges: req.user.badges || [],
           isPremium,
           premiumExpiresAt,
+          isCancelled: !!req.user.isCancelled,
+          cancelledAt: req.user.cancelledAt || null,
           timezone: req.user.timezone || 'UTC',
           theme: req.user.theme || 'dark',
           notificationPreferences: req.user.notificationPreferences || { emailNotifications: true, streakAlerts: true },
@@ -330,48 +338,14 @@ export const updateUserProfile = async (req, res) => {
   }
 };
 
-// @desc    Upgrade user to Premium
+// @desc    Direct Premium upgrade disabled (requires verified Razorpay payment)
 // @route   POST /api/users/upgrade-premium
 export const upgradeToPremium = async (req, res) => {
-  try {
-    const userId = req.user._id || req.user.id;
-    const now = new Date();
-    const newExpiresAt = calculateNewExpiryDate();
-
-    if (isMongoConnected()) {
-      const user = await User.findById(userId);
-      if (user) {
-        user.isPremium = true;
-        user.isCancelled = false;
-        user.cancelledAt = null;
-        user.premiumSince = now;
-        user.premiumExpiresAt = newExpiresAt;
-        await user.save();
-      }
-    }
-    req.user.isPremium = true;
-    req.user.isCancelled = false;
-    req.user.cancelledAt = null;
-    req.user.premiumSince = now;
-    req.user.premiumExpiresAt = newExpiresAt;
-
-    res.json({
-      message: 'Successfully upgraded to HabitForge Premium!',
-      isPremium: true,
-      user: {
-        id: userId,
-        name: req.user.name,
-        email: req.user.email,
-        xp: req.user.xp || 0,
-        level: req.user.level || 1,
-        isPremium: true,
-        isCancelled: false,
-        premiumExpiresAt: newExpiresAt,
-      },
-    });
-  } catch (error) {
-    res.status(500).json({ message: error.message });
-  }
+  return res.status(410).json({
+    error: 'DIRECT_UPGRADE_DISABLED',
+    message:
+      'Direct Premium upgrade is disabled. Please complete a verified payment.',
+  });
 };
 
 // @desc    Cancel user Premium membership (turns off auto-renewal, keeps access until expiry)
@@ -423,6 +397,7 @@ export const cancelPremium = async (req, res) => {
         isPremium: targetUser.isPremium,
         premiumExpiresAt: targetUser.premiumExpiresAt,
         isCancelled: true,
+        cancelledAt: targetUser.cancelledAt || null,
       },
     });
   } catch (error) {

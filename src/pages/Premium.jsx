@@ -28,19 +28,25 @@ export default function Premium() {
   }
 
   async function handleConfirmCancel() {
+    if (cancelling) return;
     try {
       setCancelling(true);
-      await cancelPremium();
+      const resData = await cancelPremium();
       await refreshData();
       setShowCancelModal(false);
       showNotification({
         type: 'deleted',
-        title: 'Premium membership cancelled. User data and billing history remain safely preserved.',
+        title:
+          resData?.message ||
+          'Membership cancelled. Premium access remains active until your expiry date.',
       });
     } catch (err) {
       showNotification({
         type: 'deleted',
-        title: err.response?.data?.message || 'Failed to cancel membership.',
+        title:
+          err.response?.data?.message ||
+          err.message ||
+          'Failed to cancel membership. Please try again.',
       });
     } finally {
       setCancelling(false);
@@ -118,18 +124,28 @@ export default function Premium() {
               <div className="space-y-1">
                 <div className="flex items-center gap-2 flex-wrap">
                   <h3 className="font-bold text-base sm:text-lg text-white">
-                    ACTIVE PREMIUM
+                    {user?.isCancelled ? 'PREMIUM CANCELLED' : 'ACTIVE PREMIUM'}
                   </h3>
-                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-[#10b981]/20 border border-[#10b981]/40 text-[#10b981]">
-                    ACTIVE
-                  </span>
+                  {user?.isCancelled ? (
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-amber-500/20 border border-amber-500/40 text-amber-300">
+                      CANCELLED — ACTIVE UNTIL EXPIRY
+                    </span>
+                  ) : (
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-[#10b981]/20 border border-[#10b981]/40 text-[#10b981]">
+                      ACTIVE
+                    </span>
+                  )}
                 </div>
                 <div className="text-xs text-[#cbc3d7] flex flex-wrap gap-x-3 gap-y-1 font-inter">
                   <span>Plan: <strong className="text-white">HabitForge Premium — 30 Days</strong></span>
                   <span>•</span>
                   <span>Started: <strong className="text-white">{formattedStartDate}</strong></span>
                   <span>•</span>
-                  <span>Expires: <strong className="text-white">{formattedExpiryDate || 'In 30 Days'}</strong> {daysRemaining > 0 && `(${daysRemaining}d left)`}</span>
+                  <span>
+                    {user?.isCancelled ? 'Access ends:' : 'Expires:'}{' '}
+                    <strong className="text-white">{formattedExpiryDate || 'In 30 Days'}</strong>{' '}
+                    {daysRemaining > 0 && `(${daysRemaining}d left)`}
+                  </span>
                 </div>
               </div>
             </div>
@@ -182,12 +198,14 @@ export default function Premium() {
                 <div className="text-center space-y-2">
                   <h3 className="text-xl font-bold font-geist text-white">Cancel Premium Membership?</h3>
                   <p className="text-xs text-[#cbc3d7] font-inter">
-                    Cancelling your membership will turn off PRO access. Your habits, completions, XP, and billing receipts will remain 100% saved.
+                    Your Premium benefits will remain active until{' '}
+                    <strong className="text-white">{formattedExpiryDate || 'your expiry date'}</strong>.
+                    Your habits, completions, XP, and billing receipts will remain 100% saved.
                   </p>
                 </div>
 
-                <div className="space-y-2 text-xs font-inter text-red-300 bg-red-500/5 p-4 rounded-2xl border border-red-500/10">
-                  <p className="font-semibold text-white">Reverting to Free Plan changes:</p>
+                <div className="space-y-2 text-xs font-inter text-amber-200 bg-amber-500/5 p-4 rounded-2xl border border-amber-500/20">
+                  <p className="font-semibold text-white">After your subscription expires:</p>
                   <p>• Maximum habit limit reverts to 5 active habits</p>
                   <p>• Activity heatmap history reverts to 90 days</p>
                   <p>• CSV Data Export will be disabled</p>

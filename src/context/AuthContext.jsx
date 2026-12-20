@@ -237,7 +237,18 @@ export function AuthProvider({ children }) {
             usersAPI.updateProfile({ timezone: browserTimezone }).catch(() => {});
             uData.timezone = browserTimezone;
           }
-          setUser((prev) => ({ ...prev, ...uData }));
+          setUser((prev) => ({
+            ...prev,
+            ...uData,
+            isCancelled:
+              uData.isCancelled !== undefined
+                ? uData.isCancelled
+                : prev?.isCancelled ?? false,
+            cancelledAt:
+              uData.cancelledAt !== undefined
+                ? uData.cancelledAt
+                : prev?.cancelledAt ?? null,
+          }));
         }
         if (Array.isArray(hData)) {
           setHabits(
@@ -744,15 +755,37 @@ function loadRazorpayScript() {
   }, [showNotification]);
 
   const cancelPremium = useCallback(async () => {
-    try {
-      await usersAPI.cancelPremium();
-      setUser((prev) => ({ ...prev, isPremium: false, premiumExpiresAt: null }));
-      showNotification({ type: 'deleted', title: 'Premium membership cancelled.' });
-    } catch (err) {
-      setUser((prev) => ({ ...prev, isPremium: false, premiumExpiresAt: null }));
-      showNotification({ type: 'deleted', title: 'Premium membership cancelled.' });
-    }
-  }, [showNotification]);
+    const res = await usersAPI.cancelPremium();
+    const data = res?.data || {};
+    const updatedUser = data.user || {};
+
+    setUser((prev) => ({
+      ...prev,
+      ...updatedUser,
+      isPremium:
+        updatedUser.isPremium !== undefined
+          ? updatedUser.isPremium
+          : data.isPremium !== undefined
+          ? data.isPremium
+          : prev.isPremium,
+      premiumExpiresAt:
+        updatedUser.premiumExpiresAt !== undefined
+          ? updatedUser.premiumExpiresAt
+          : prev.premiumExpiresAt,
+      isCancelled:
+        updatedUser.isCancelled !== undefined
+          ? updatedUser.isCancelled
+          : data.isCancelled !== undefined
+          ? data.isCancelled
+          : true,
+      cancelledAt:
+        updatedUser.cancelledAt !== undefined
+          ? updatedUser.cancelledAt
+          : prev.cancelledAt || new Date().toISOString(),
+    }));
+
+    return data;
+  }, []);
 
   const totalCompletions = habits.reduce((acc, h) => acc + (h.totalCompletions || 0), 0);
   const maxStreak = Math.max(0, ...habits.map((h) => h.currentStreak || 0));
