@@ -63,12 +63,6 @@ export default function Admin() {
   const [refundConfirm, setRefundConfirm] = useState(null); // 'approved' | 'rejected' | null
   const [decidingId, setDecidingId] = useState(null);
 
-  // Subscription Controls state (inside User Details Modal)
-  const [subDurationDays, setSubDurationDays] = useState(7);
-  const [subReason, setSubReason] = useState('');
-  const [subConfirmAction, setSubConfirmAction] = useState(null); // 'grant_premium' | 'revoke_admin_premium' | 'switch_to_free' | null
-  const [subLoading, setSubLoading] = useState(false);
-
   // Audit Logs state
   const [auditLogs, setAuditLogs] = useState([]);
   const [auditPage, setAuditPage] = useState(1);
@@ -156,7 +150,18 @@ export default function Admin() {
       setRefundConfirm(null);
       setRefundModal({ isOpen: false, request: null });
       setAdminResponse('');
-      await fetchRefundRequests(refundFilter);
+
+      const refreshTasks = [fetchRefundRequests(refundFilter), fetchAdminData()];
+      if (detailsModal.isOpen && reqItem.user?.id && (detailsModal.user?.id === reqItem.user.id || detailsModal.data?.user?.id === reqItem.user.id)) {
+        refreshTasks.push(
+          adminAPI.getUserDetails(reqItem.user.id).then((detailRes) => {
+            if (detailRes.data) {
+              setDetailsModal((prev) => ({ ...prev, data: detailRes.data }));
+            }
+          })
+        );
+      }
+      await Promise.all(refreshTasks);
     } catch (err) {
       setFeedbackMessage({
         type: 'error',
@@ -165,45 +170,6 @@ export default function Admin() {
       setRefundConfirm(null);
     } finally {
       setDecidingId(null);
-    }
-  }
-
-  async function executeSubscriptionAction(action) {
-    const targetUser = detailsModal.data?.user || detailsModal.user;
-    if (!targetUser || subLoading) return;
-    if (!subReason.trim()) {
-      setFeedbackMessage({ type: 'error', text: 'A reason is required for all subscription changes.' });
-      return;
-    }
-    setSubLoading(true);
-    try {
-      const payload = { action, reason: subReason.trim() };
-      if (action === 'grant_premium') {
-        payload.durationDays = Number(subDurationDays);
-      }
-      const res = await adminAPI.updateUserSubscription(targetUser.id, payload);
-      setFeedbackMessage({
-        type: 'success',
-        text: res.data?.message || 'Subscription updated successfully.',
-      });
-      setSubConfirmAction(null);
-      setSubReason('');
-
-      const [detailRes] = await Promise.all([
-        adminAPI.getUserDetails(targetUser.id),
-        fetchAdminData(),
-      ]);
-      if (detailRes.data) {
-        setDetailsModal((prev) => ({ ...prev, data: detailRes.data }));
-      }
-    } catch (err) {
-      setFeedbackMessage({
-        type: 'error',
-        text: err.response?.data?.message || 'Failed to update subscription.',
-      });
-      setSubConfirmAction(null);
-    } finally {
-      setSubLoading(false);
     }
   }
 
@@ -572,9 +538,9 @@ export default function Admin() {
                                 >
                                   {u.name}
                                 </button>
-                                {u.isPremium && (
+                                {u.isPremium && (!u.premiumExpiresAt || new Date(u.premiumExpiresAt) > new Date()) && (
                                   <span className="px-1.5 py-0.2 rounded text-[9px] font-extrabold bg-[#ffb95f]/20 text-[#ffb95f] border border-[#ffb95f]/30">
-                                    PRO
+                                    {u.isCancelled ? 'PRO (CANCELLED)' : 'PRO'}
                                   </span>
                                 )}
                               </div>
@@ -997,9 +963,12 @@ export default function Admin() {
                             <CheckCircle2 className="w-2.5 h-2.5" /> Active
                           </span>
                         )}
-                        {detailsModal.data?.user?.isPremium && (
+                        {detailsModal.data?.user?.isPremium &&
+                          (!detailsModal.data.user.premiumExpiresAt ||
+                            new Date(detailsModal.data.user.premiumExpiresAt) > new Date()) && (
                           <span className="px-2 py-0.5 rounded-md bg-[#ffb95f]/20 text-[#ffb95f] border border-[#ffb95f]/30 text-[10px] font-bold uppercase flex items-center gap-1">
-                            <Crown className="w-2.5 h-2.5" /> PRO
+                            <Crown className="w-2.5 h-2.5" />{' '}
+                            {detailsModal.data.user.isCancelled ? 'PRO (CANCELLED)' : 'PRO'}
                           </span>
                         )}
                       </div>
@@ -1060,136 +1029,89 @@ export default function Admin() {
                         </div>
                       </div>
 
-                      {/* Admin Subscription Controls */}
+                      {/* Read-Only Subscription Details */}
                       {(() => {
                         const u = detailsModal.data.user || {};
                         const hasFutureExpiry =
                           !u.premiumExpiresAt || new Date(u.premiumExpiresAt) > new Date();
                         const isCurrentlyActive = !!u.isPremium && hasFutureExpiry;
-                        const sourceLabel = !u.isPremium
+                        const statusLabel = !isCurrentlyActive
+                          ? 'FREE'
+                          : u.isCancelled
+                          ? 'PRO (CANCELLED)'
+                          : 'PRO';
+                        const sourceLabel = !isCurrentlyActive
                           ? 'Free Tier'
                           : u.premiumSource === 'admin'
                           ? 'Admin-granted'
                           : u.premiumSource === 'razorpay'
                           ? 'Razorpay-paid'
                           : 'Legacy / Unknown';
-                        const isGrantBlocked = isCurrentlyActive && u.premiumSource !== 'admin';
 
                         return (
-                          <div className="bg-[#131316] border border-white/10 rounded-2xl p-4 space-y-4">
+                          <div className="bg-[#131316] border border-white/10 rounded-2xl p-4 space-y-3">
                             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/5 pb-3">
-                              <div>
-                                <h4 className="text-xs font-bold uppercase font-geist text-[#d0bcff] flex items-center gap-1.5">
-                                  <Crown className="w-3.5 h-3.5 text-[#ffb95f]" /> Subscription Controls
-                                </h4>
-                                <p className="text-[11px] text-[#cbc3d7] mt-0.5">
-                                  Source: <strong className="text-white">{sourceLabel}</strong> • Status:{' '}
-                                  <strong className="text-white">
-                                    {isCurrentlyActive ? (u.isCancelled ? 'Cancelled (Active)' : 'Active Pro') : 'Free'}
-                                  </strong>
-                                </p>
-                              </div>
-                              <div className="text-right text-[11px] text-[#cbc3d7]">
-                                <div>
-                                  Start: {u.premiumSince ? new Date(u.premiumSince).toLocaleDateString() : 'N/A'}
-                                </div>
-                                <div>
-                                  Expiry: {u.premiumExpiresAt ? new Date(u.premiumExpiresAt).toLocaleDateString() : 'N/A'}
-                                </div>
-                              </div>
-                            </div>
-
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                              <div>
-                                <label className="block text-[10px] font-bold uppercase text-[#cbc3d7] mb-1">
-                                  Grant Duration (Days)
-                                </label>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  max={365}
-                                  value={subDurationDays}
-                                  onChange={(e) => setSubDurationDays(e.target.value)}
-                                  className="w-full px-3 py-2 rounded-xl bg-[#1f1f22] border border-white/10 text-white text-xs outline-none"
-                                />
-                              </div>
-                              <div className="sm:col-span-2">
-                                <label className="block text-[10px] font-bold uppercase text-[#cbc3d7] mb-1">
-                                  Mandatory Audit Reason
-                                </label>
-                                <input
-                                  type="text"
-                                  placeholder="Reason for subscription change..."
-                                  value={subReason}
-                                  onChange={(e) => setSubReason(e.target.value)}
-                                  className="w-full px-3 py-2 rounded-xl bg-[#1f1f22] border border-white/10 text-white text-xs outline-none"
-                                />
-                              </div>
-                            </div>
-
-                            {isGrantBlocked && (
-                              <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2">
-                                Granting admin Premium is disabled while the user has active {sourceLabel} Premium. Use &ldquo;Switch to Free&rdquo; first if needed.
-                              </p>
-                            )}
-
-                            <div className="flex flex-wrap gap-2">
-                              <button
-                                onClick={() => setSubConfirmAction('grant_premium')}
-                                disabled={isGrantBlocked || subLoading || !subReason.trim()}
-                                className="px-3.5 py-2 rounded-xl bg-[#a078ff] text-[#340080] font-bold text-xs disabled:opacity-40 cursor-pointer"
+                              <h4 className="text-xs font-bold uppercase font-geist text-[#d0bcff] flex items-center gap-1.5">
+                                <Crown className="w-3.5 h-3.5 text-[#ffb95f]" /> Subscription Details
+                              </h4>
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase border ${
+                                  !isCurrentlyActive
+                                    ? 'bg-white/5 text-[#cbc3d7] border-white/10'
+                                    : u.isCancelled
+                                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+                                    : 'bg-[#ffb95f]/20 text-[#ffb95f] border-[#ffb95f]/30'
+                                }`}
                               >
-                                Grant Admin Pro
-                              </button>
-
-                              {u.premiumSource === 'admin' && (
-                                <button
-                                  onClick={() => setSubConfirmAction('revoke_admin_premium')}
-                                  disabled={subLoading || !subReason.trim()}
-                                  className="px-3.5 py-2 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-300 font-bold text-xs disabled:opacity-40 cursor-pointer"
-                                >
-                                  Revoke Admin Pro
-                                </button>
-                              )}
-
-                              {isCurrentlyActive && (
-                                <button
-                                  onClick={() => setSubConfirmAction('switch_to_free')}
-                                  disabled={subLoading || !subReason.trim()}
-                                  className="px-3.5 py-2 rounded-xl bg-red-500/20 border border-red-500/40 text-red-300 font-bold text-xs disabled:opacity-40 cursor-pointer"
-                                >
-                                  Switch to Free
-                                </button>
-                              )}
+                                {statusLabel}
+                              </span>
                             </div>
 
-                            {subConfirmAction && (
-                              <div className="p-3 rounded-xl bg-white/5 border border-white/15 space-y-2 text-xs">
-                                <p className="text-white font-semibold">
-                                  Confirm action: <span className="text-[#d0bcff] uppercase">{subConfirmAction.replaceAll('_', ' ')}</span>
-                                </p>
-                                {subConfirmAction === 'switch_to_free' && (
-                                  <p className="text-red-300 text-[11px]">
-                                    Warning: Switching to Free will end existing paid or admin Pro access immediately. Historical Payment records remain preserved.
-                                  </p>
-                                )}
-                                <div className="flex gap-2">
-                                  <button
-                                    onClick={() => executeSubscriptionAction(subConfirmAction)}
-                                    disabled={subLoading}
-                                    className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-bold text-xs cursor-pointer disabled:opacity-50"
-                                  >
-                                    {subLoading ? 'Applying...' : 'Confirm'}
-                                  </button>
-                                  <button
-                                    onClick={() => setSubConfirmAction(null)}
-                                    className="px-3 py-1.5 rounded-lg bg-white/10 text-white text-xs cursor-pointer"
-                                  >
-                                    Cancel
-                                  </button>
-                                </div>
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                              <div className="bg-[#1f1f22]/60 p-3 rounded-xl border border-white/5">
+                                <span className="text-[10px] font-bold uppercase text-[#cbc3d7] block">
+                                  Source
+                                </span>
+                                <span className="text-white font-semibold mt-0.5 block">
+                                  {sourceLabel}
+                                </span>
                               </div>
-                            )}
+
+                              <div className="bg-[#1f1f22]/60 p-3 rounded-xl border border-white/5">
+                                <span className="text-[10px] font-bold uppercase text-[#cbc3d7] block">
+                                  Start Date
+                                </span>
+                                <span className="text-white font-semibold mt-0.5 block">
+                                  {u.premiumSince ? new Date(u.premiumSince).toLocaleDateString() : 'N/A'}
+                                </span>
+                              </div>
+
+                              <div className="bg-[#1f1f22]/60 p-3 rounded-xl border border-white/5">
+                                <span className="text-[10px] font-bold uppercase text-[#cbc3d7] block">
+                                  Expiry Date
+                                </span>
+                                <span className="text-white font-semibold mt-0.5 block">
+                                  {u.premiumExpiresAt
+                                    ? new Date(u.premiumExpiresAt).toLocaleDateString()
+                                    : 'N/A'}
+                                </span>
+                              </div>
+
+                              <div className="bg-[#1f1f22]/60 p-3 rounded-xl border border-white/5">
+                                <span className="text-[10px] font-bold uppercase text-[#cbc3d7] block">
+                                  Cancellation
+                                </span>
+                                <span className="text-white font-semibold mt-0.5 block">
+                                  {isCurrentlyActive && u.isCancelled
+                                    ? `Cancelled (${
+                                        u.cancelledAt
+                                          ? new Date(u.cancelledAt).toLocaleDateString()
+                                          : 'Date N/A'
+                                      })`
+                                    : 'Not cancelled'}
+                                </span>
+                              </div>
+                            </div>
                           </div>
                         );
                       })()}
@@ -1400,7 +1322,9 @@ export default function Admin() {
                           Confirm {refundConfirm.toUpperCase()} decision?
                         </p>
                         <p className="text-[11px] text-amber-200">
-                          Administrative decision only — no Razorpay refund or money transfer will occur, and an email notification will be sent to the user.
+                          {refundConfirm === 'approved'
+                            ? "Approving this request will immediately revoke the user's Premium access and move their account to the Free tier. No Razorpay refund or money transfer will occur, and an email notification will be sent."
+                            : "Rejecting this request will notify the user by email. The user's existing Premium access remains unchanged and no money transfer will occur."}
                         </p>
                         <div className="flex gap-2">
                           <button
@@ -1420,6 +1344,18 @@ export default function Admin() {
                         </div>
                       </div>
                     )}
+                  </div>
+                )}
+
+                {refundModal.request.status === 'approved' && (
+                  <div className="bg-[#131316] border border-emerald-500/20 rounded-2xl p-4 space-y-2 text-xs">
+                    <h4 className="text-[11px] font-bold uppercase font-geist text-emerald-300 flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5" /> Subscription Status
+                    </h4>
+                    <p className="text-[11px] text-[#cbc3d7]">
+                      Approved — Premium access has been revoked and the user&apos;s account is on the{' '}
+                      <strong className="text-white">Free Tier</strong> (administrative decision only; Payment history preserved).
+                    </p>
                   </div>
                 )}
               </motion.div>
