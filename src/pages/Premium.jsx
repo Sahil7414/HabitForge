@@ -439,7 +439,7 @@ export default function Premium() {
               <div>
                 <h3 className="text-xl font-bold font-geist text-white">Your Refund Requests</h3>
                 <p className="text-xs text-[#cbc3d7] font-inter mt-1">
-                  Administrative notice: Request approval is an administrative status update only — no automatic money transfer or Razorpay refund is executed.
+                  Administrative notice: Request approval revokes Premium access and moves your account to the Free tier — no automatic money transfer or Razorpay refund is executed.
                 </p>
               </div>
               <button
@@ -485,6 +485,14 @@ export default function Premium() {
 
                       <p className="text-white/90">
                         <span className="text-[#cbc3d7]">Reason:</span> {reqItem.reason}
+                      </p>
+
+                      <p className="text-[11px] text-[#cbc3d7]">
+                        {reqItem.status === 'approved'
+                          ? 'Approved — Premium access has been revoked and your account is now on the Free tier.'
+                          : reqItem.status === 'rejected'
+                          ? 'Rejected — Your existing subscription access remains unchanged.'
+                          : 'Pending review — No subscription change has occurred yet.'}
                       </p>
 
                       {reqItem.razorpayPaymentId && (

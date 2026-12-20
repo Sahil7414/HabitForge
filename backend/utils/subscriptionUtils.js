@@ -20,6 +20,12 @@ export async function checkAndUpdateUserPremiumStatus(user) {
     const isMongo = isMongoConnected() && typeof user.save === 'function';
 
     user.isPremium = false;
+    user.premiumSource = null;
+    user.isCancelled = false;
+    user.cancelledAt = null;
+    user.adminGrantedAt = null;
+    user.adminGrantedBy = null;
+    user.adminGrantReason = null;
 
     if (!user.expiredNotified) {
       user.expiredNotified = true;

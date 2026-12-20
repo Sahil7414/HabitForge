@@ -85,7 +85,11 @@ export function getRefundDecisionEmailHtml({
                 Hi <strong style="color:#ffffff;">${safeName}</strong>,
               </p>
               <p style="margin:0 0 20px; font-size:14px; line-height:1.6; color:#b9b2c7;">
-                An administrator has reviewed your HabitForge refund request and marked it as <strong style="color:${badgeColor};">${statusLabel}</strong>.
+                ${
+                  isApproved
+                    ? 'An administrator has <strong style="color:#34d399;">approved</strong> your HabitForge refund request. As part of this administrative entitlement decision, your Premium access has been revoked and your account is now on the <strong style="color:#ffffff;">Free tier</strong>.'
+                    : 'An administrator has reviewed your HabitForge refund request and marked it as <strong style="color:#f87171;">Rejected</strong>. Your existing subscription access remains unchanged.'
+                }
               </p>
 
               <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#131317; border:1px solid #272530; border-radius:12px; margin-bottom:20px;">
@@ -131,7 +135,11 @@ export function getRefundDecisionEmailHtml({
               }
 
               <div style="margin:0 0 24px; padding:12px 14px; background-color:rgba(255,185,95,0.08); border:1px solid rgba(255,185,95,0.25); border-radius:10px; font-size:12.5px; line-height:1.5; color:#fde68a;">
-                <strong>Administrative Notice:</strong> This email communicates an administrative request decision only. No money transfer, Razorpay refund, or payment reversal has been executed, and your existing subscription access remains unchanged.
+                <strong>Administrative Notice:</strong> ${
+                  isApproved
+                    ? 'This email communicates an administrative entitlement decision only. No money transfer, Razorpay refund, or payment reversal was performed. Your Premium access has been revoked and your account is now on the Free tier.'
+                    : 'This email communicates an administrative decision only. No money transfer, Razorpay refund, or payment reversal has been executed, and your existing subscription access remains unchanged.'
+                }
               </div>
 
               <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
@@ -197,7 +205,9 @@ export function getRefundDecisionEmailText({
 
   lines.push(
     '',
-    'Administrative Notice: This email communicates an administrative request decision only. No money transfer, Razorpay refund, or payment reversal has been executed, and your existing subscription access remains unchanged.',
+    isApproved
+      ? 'Administrative Notice: Your refund request was approved as an administrative entitlement decision. No money transfer, Razorpay refund, or payment reversal was performed. Your Premium access has been revoked and your account is now on the Free tier.'
+      : 'Administrative Notice: This email communicates an administrative decision only. No money transfer, Razorpay refund, or payment reversal has been executed, and your existing subscription access remains unchanged.',
     '',
     `View Membership Status: ${cleanAppUrl}/premium`
   );

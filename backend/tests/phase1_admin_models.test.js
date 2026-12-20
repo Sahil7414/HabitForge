@@ -198,9 +198,11 @@ test('refundDecision email template and sendRefundDecisionEmail helper render ap
   assert.ok(approvedHtml.includes('Alex &lt;Pro&gt;'));
   assert.ok(approvedHtml.includes('Refund Request Approved'));
   assert.ok(approvedHtml.includes('Approved for QA testing.'));
-  assert.ok(approvedHtml.includes('No money transfer, Razorpay refund, or payment reversal has been executed'));
+  assert.ok(approvedHtml.includes('Premium access has been revoked'));
+  assert.ok(approvedHtml.includes('No money transfer, Razorpay refund, or payment reversal was performed'));
   assert.ok(approvedText.includes('Refund Request Approved'));
-  assert.ok(approvedText.includes('No money transfer, Razorpay refund, or payment reversal has been executed'));
+  assert.ok(approvedText.includes('Premium access has been revoked'));
+  assert.ok(approvedText.includes('No money transfer, Razorpay refund, or payment reversal was performed'));
 
   const rejectedHtml = getRefundDecisionEmailHtml({
     userName: 'Sarah',
@@ -211,6 +213,8 @@ test('refundDecision email template and sendRefundDecisionEmail helper render ap
   });
   assert.ok(rejectedHtml.includes('Refund Request Rejected'));
   assert.ok(!rejectedHtml.includes('Admin Response'));
+  assert.ok(!rejectedHtml.includes('Premium access has been revoked'));
+  assert.ok(rejectedHtml.includes('existing subscription access remains unchanged'));
   assert.ok(rejectedHtml.includes('No money transfer, Razorpay refund, or payment reversal has been executed'));
 
   // Mock dispatcher for sendRefundDecisionEmail

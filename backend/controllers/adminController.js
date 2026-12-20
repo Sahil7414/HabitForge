@@ -29,7 +29,11 @@ export const getAdminOverview = async (req, res) => {
         User.countDocuments({}),
         User.countDocuments({ status: { $ne: 'blocked' } }),
         User.countDocuments({ status: 'blocked' }),
-        User.countDocuments({ isPremium: true, status: { $ne: 'blocked' } }),
+        User.countDocuments({
+          isPremium: true,
+          status: { $ne: 'blocked' },
+          $or: [{ premiumExpiresAt: null }, { premiumExpiresAt: { $gt: new Date() } }],
+        }),
         Habit.countDocuments({}),
         HabitLog.countDocuments({}),
         User.aggregate([{ $group: { _id: null, totalXP: { $sum: '$xp' } } }]),
@@ -64,7 +68,12 @@ export const getAdminOverview = async (req, res) => {
           totalUsers: users.length,
           activeUsers: users.filter((u) => u.status !== 'blocked').length,
           blockedUsers: users.filter((u) => u.status === 'blocked').length,
-          premiumUsers: users.filter((u) => u.isPremium && u.status !== 'blocked').length,
+          premiumUsers: users.filter(
+            (u) =>
+              u.isPremium &&
+              u.status !== 'blocked' &&
+              (!u.premiumExpiresAt || new Date(u.premiumExpiresAt) > new Date())
+          ).length,
           totalHabits: habits.length,
           totalCompletions: logs.length,
           totalPlatformXP: users.reduce((sum, u) => sum + (u.xp || 0), 0),
@@ -122,24 +131,29 @@ export const getAllUsersAdmin = async (req, res) => {
         habitsMap[h._id.toString()] = h.count;
       });
 
-      const formattedUsers = users.map((u) => ({
-        id: u._id.toString(),
-        name: u.name,
-        email: u.email,
-        avatar: u.avatar || null,
-        role: u.role || (u.email?.toLowerCase() === MASTER_ADMIN_EMAIL ? 'admin' : 'user'),
-        status: u.status || 'active',
-        isPremium: !!u.isPremium,
-        premiumSource: u.premiumSource || null,
-        premiumExpiresAt: u.premiumExpiresAt || null,
-        isCancelled: !!u.isCancelled,
-        level: u.level || 1,
-        xp: u.xp || 0,
-        badgesCount: u.badges?.length || 0,
-        habitsCount: habitsMap[u._id.toString()] || 0,
-        authProvider: u.authProvider || 'local',
-        createdAt: u.createdAt,
-      }));
+      const now = new Date();
+      const formattedUsers = users.map((u) => {
+        const isActivePro =
+          !!u.isPremium && (!u.premiumExpiresAt || new Date(u.premiumExpiresAt) > now);
+        return {
+          id: u._id.toString(),
+          name: u.name,
+          email: u.email,
+          avatar: u.avatar || null,
+          role: u.role || (u.email?.toLowerCase() === MASTER_ADMIN_EMAIL ? 'admin' : 'user'),
+          status: u.status || 'active',
+          isPremium: isActivePro,
+          premiumSource: isActivePro ? u.premiumSource || null : null,
+          premiumExpiresAt: isActivePro ? u.premiumExpiresAt || null : null,
+          isCancelled: isActivePro ? !!u.isCancelled : false,
+          level: u.level || 1,
+          xp: u.xp || 0,
+          badgesCount: u.badges?.length || 0,
+          habitsCount: habitsMap[u._id.toString()] || 0,
+          authProvider: u.authProvider || 'local',
+          createdAt: u.createdAt,
+        };
+      });
 
       return res.json({ users: formattedUsers });
     } else {
@@ -162,24 +176,29 @@ export const getAllUsersAdmin = async (req, res) => {
         users = users.filter((u) => u.status === status);
       }
 
-      const formattedUsers = users.map((u) => ({
-        id: (u._id || u.id).toString(),
-        name: u.name,
-        email: u.email,
-        avatar: u.avatar || null,
-        role: u.role || (u.email?.toLowerCase() === MASTER_ADMIN_EMAIL ? 'admin' : 'user'),
-        status: u.status || 'active',
-        isPremium: !!u.isPremium,
-        premiumSource: u.premiumSource || null,
-        premiumExpiresAt: u.premiumExpiresAt || null,
-        isCancelled: !!u.isCancelled,
-        level: u.level || 1,
-        xp: u.xp || 0,
-        badgesCount: u.badges?.length || 0,
-        habitsCount: (inMemoryDB.habits || []).filter((h) => h.userId === (u._id || u.id).toString()).length,
-        authProvider: u.authProvider || 'local',
-        createdAt: u.createdAt || new Date(),
-      }));
+      const now = new Date();
+      const formattedUsers = users.map((u) => {
+        const isActivePro =
+          !!u.isPremium && (!u.premiumExpiresAt || new Date(u.premiumExpiresAt) > now);
+        return {
+          id: (u._id || u.id).toString(),
+          name: u.name,
+          email: u.email,
+          avatar: u.avatar || null,
+          role: u.role || (u.email?.toLowerCase() === MASTER_ADMIN_EMAIL ? 'admin' : 'user'),
+          status: u.status || 'active',
+          isPremium: isActivePro,
+          premiumSource: isActivePro ? u.premiumSource || null : null,
+          premiumExpiresAt: isActivePro ? u.premiumExpiresAt || null : null,
+          isCancelled: isActivePro ? !!u.isCancelled : false,
+          level: u.level || 1,
+          xp: u.xp || 0,
+          badgesCount: u.badges?.length || 0,
+          habitsCount: (inMemoryDB.habits || []).filter((h) => h.userId === (u._id || u.id).toString()).length,
+          authProvider: u.authProvider || 'local',
+          createdAt: u.createdAt || new Date(),
+        };
+      });
 
       return res.json({ users: formattedUsers });
     }
@@ -219,8 +238,14 @@ export const getUserDetailsAdmin = async (req, res) => {
           avatar: user.avatar || null,
           role: user.role || (user.email?.toLowerCase() === MASTER_ADMIN_EMAIL ? 'admin' : 'user'),
           status: user.status || 'active',
-          isPremium: !!user.isPremium,
-          premiumSource: user.premiumSource || null,
+          isPremium:
+            !!user.isPremium &&
+            (!user.premiumExpiresAt || new Date(user.premiumExpiresAt) > new Date()),
+          premiumSource:
+            !!user.isPremium &&
+            (!user.premiumExpiresAt || new Date(user.premiumExpiresAt) > new Date())
+              ? user.premiumSource || null
+              : null,
           premiumSince: user.premiumSince,
           premiumExpiresAt: user.premiumExpiresAt,
           isCancelled: !!user.isCancelled,
@@ -278,8 +303,14 @@ export const getUserDetailsAdmin = async (req, res) => {
           avatar: user.avatar || null,
           role: user.role || (user.email?.toLowerCase() === MASTER_ADMIN_EMAIL ? 'admin' : 'user'),
           status: user.status || 'active',
-          isPremium: !!user.isPremium,
-          premiumSource: user.premiumSource || null,
+          isPremium:
+            !!user.isPremium &&
+            (!user.premiumExpiresAt || new Date(user.premiumExpiresAt) > new Date()),
+          premiumSource:
+            !!user.isPremium &&
+            (!user.premiumExpiresAt || new Date(user.premiumExpiresAt) > new Date())
+              ? user.premiumSource || null
+              : null,
           premiumSince: user.premiumSince || null,
           premiumExpiresAt: user.premiumExpiresAt || null,
           isCancelled: !!user.isCancelled,
@@ -559,7 +590,22 @@ export function createAdminHandlers({
         const now = new Date();
         const auditAction = decision === 'approved' ? 'APPROVE_REFUND' : 'REJECT_REFUND';
         const auditReason =
-          trimmedResponse || `Administrative refund request ${decision}`;
+          trimmedResponse ||
+          (decision === 'approved'
+            ? 'Approved refund request'
+            : 'Rejected refund request');
+
+        const REVOKED_SUBSCRIPTION_FIELDS = {
+          isPremium: false,
+          premiumSource: null,
+          premiumSince: null,
+          premiumExpiresAt: null,
+          isCancelled: false,
+          cancelledAt: null,
+          adminGrantedAt: null,
+          adminGrantedBy: null,
+          adminGrantReason: null,
+        };
 
         if (isMongoConnected()) {
           const existing = await RefundRequest.findById(requestId);
@@ -573,6 +619,12 @@ export function createAdminHandlers({
             });
           }
 
+          const targetUser = await User.findById(existing.userId);
+          if (!targetUser) {
+            return res.status(404).json({ message: 'Target user not found.' });
+          }
+
+          const previousSubState = buildSubscriptionState(targetUser);
           const historyEntry = {
             status: decision,
             adminId: req.user._id,
@@ -581,42 +633,150 @@ export function createAdminHandlers({
             decidedAt: now,
           };
 
-          const updated = await RefundRequest.findOneAndUpdate(
-            { _id: requestId, status: 'pending' },
-            {
-              $set: {
-                status: decision,
-                adminResponse: trimmedResponse,
-                reviewedBy: req.user._id,
-                reviewedAt: now,
-              },
-              $push: { decisionHistory: historyEntry },
-            },
-            { new: true }
-          );
+          let updated = null;
+          let conflictOccurred = false;
 
-          if (!updated) {
+          const applyDecisionChanges = async (session = null) => {
+            const opts = session ? { session } : {};
+            updated = await RefundRequest.findOneAndUpdate(
+              { _id: requestId, status: 'pending' },
+              {
+                $set: {
+                  status: decision,
+                  adminResponse: trimmedResponse,
+                  reviewedBy: req.user._id,
+                  reviewedAt: now,
+                },
+                $push: { decisionHistory: historyEntry },
+              },
+              { new: true, ...(session ? { session } : {}) }
+            );
+
+            if (!updated) {
+              conflictOccurred = true;
+              return;
+            }
+
+            if (decision === 'approved') {
+              Object.assign(targetUser, REVOKED_SUBSCRIPTION_FIELDS);
+              await targetUser.save(opts);
+            }
+
+            const newSubState = buildSubscriptionState(targetUser);
+            await AdminAuditLog.create(
+              [
+                {
+                  adminId: req.user._id,
+                  adminEmail,
+                  targetUserId: updated.userId,
+                  action: auditAction,
+                  previousState: {
+                    status: 'pending',
+                    subscription: previousSubState,
+                  },
+                  newState: {
+                    status: decision,
+                    adminResponse: trimmedResponse,
+                    subscription: newSubState,
+                  },
+                  reason: auditReason,
+                  metadata: {
+                    refundRequestId: updated._id.toString(),
+                    razorpayPaymentId: updated.razorpayPaymentId || null,
+                  },
+                },
+              ],
+              opts
+            );
+          };
+
+          let usedTransaction = false;
+          try {
+            const session = await mongoose.startSession();
+            try {
+              await session.withTransaction(async () => {
+                await applyDecisionChanges(session);
+              });
+              usedTransaction = true;
+            } finally {
+              await session.endSession();
+            }
+          } catch (txErr) {
+            const isStandaloneTxUnsupported =
+              txErr?.code === 20 || /replica set|mongos/i.test(txErr?.message || '');
+            if (usedTransaction || !isStandaloneTxUnsupported) {
+              throw txErr;
+            }
+
+            // Standalone MongoDB fallback with compensating rollback
+            updated = await RefundRequest.findOneAndUpdate(
+              { _id: requestId, status: 'pending' },
+              {
+                $set: {
+                  status: decision,
+                  adminResponse: trimmedResponse,
+                  reviewedBy: req.user._id,
+                  reviewedAt: now,
+                },
+                $push: { decisionHistory: historyEntry },
+              },
+              { new: true }
+            );
+
+            if (!updated) {
+              conflictOccurred = true;
+            } else {
+              try {
+                if (decision === 'approved') {
+                  Object.assign(targetUser, REVOKED_SUBSCRIPTION_FIELDS);
+                  await targetUser.save();
+                }
+
+                const newSubState = buildSubscriptionState(targetUser);
+                await AdminAuditLog.create({
+                  adminId: req.user._id,
+                  adminEmail,
+                  targetUserId: updated.userId,
+                  action: auditAction,
+                  previousState: {
+                    status: 'pending',
+                    subscription: previousSubState,
+                  },
+                  newState: {
+                    status: decision,
+                    adminResponse: trimmedResponse,
+                    subscription: newSubState,
+                  },
+                  reason: auditReason,
+                  metadata: {
+                    refundRequestId: updated._id.toString(),
+                    razorpayPaymentId: updated.razorpayPaymentId || null,
+                  },
+                });
+              } catch (fallbackErr) {
+                Object.assign(targetUser, previousSubState);
+                await targetUser.save().catch(() => {});
+                await RefundRequest.findByIdAndUpdate(requestId, {
+                  $set: {
+                    status: 'pending',
+                    adminResponse: existing.adminResponse || null,
+                    reviewedBy: existing.reviewedBy || null,
+                    reviewedAt: existing.reviewedAt || null,
+                  },
+                  $pop: { decisionHistory: 1 },
+                }).catch(() => {});
+                throw fallbackErr;
+              }
+            }
+          }
+
+          if (conflictOccurred || !updated) {
             return res.status(409).json({
               error: 'REQUEST_ALREADY_DECIDED',
               message: 'Refund request has already been decided.',
             });
           }
 
-          await AdminAuditLog.create({
-            adminId: req.user._id,
-            adminEmail,
-            targetUserId: updated.userId,
-            action: auditAction,
-            previousState: { status: 'pending' },
-            newState: { status: decision, adminResponse: trimmedResponse },
-            reason: auditReason,
-            metadata: {
-              refundRequestId: updated._id.toString(),
-              razorpayPaymentId: updated.razorpayPaymentId || null,
-            },
-          });
-
-          const targetUser = await User.findById(updated.userId).select('name email');
           await Notification.create({
             userId: updated.userId,
             type: 'system',
@@ -626,8 +786,8 @@ export function createAdminHandlers({
                 : 'Refund Request Update',
             message:
               decision === 'approved'
-                ? 'Your administrative refund request has been approved. Note: no automatic money transfer occurs.'
-                : 'Your refund request has been reviewed and rejected.',
+                ? 'Your administrative refund request has been approved. Premium access has been revoked and your account is now on the Free tier (no money transfer occurs).'
+                : 'Your refund request has been reviewed and rejected. Your existing subscription access remains unchanged.',
           }).catch(() => {});
 
           if (targetUser?.email) {
@@ -642,8 +802,17 @@ export function createAdminHandlers({
           }
 
           return res.json({
-            message: `Refund request ${decision} successfully.`,
+            message:
+              decision === 'approved'
+                ? 'Refund request approved and Premium access revoked.'
+                : 'Refund request rejected.',
             refundRequest: updated,
+            user: {
+              id: targetUser._id.toString(),
+              name: targetUser.name,
+              email: targetUser.email,
+              ...buildSubscriptionState(targetUser),
+            },
           });
         }
 
@@ -665,6 +834,14 @@ export function createAdminHandlers({
           });
         }
 
+        const targetUser = (inMemoryDB.users || []).find(
+          (u) => (u._id || u.id)?.toString() === existing.userId?.toString()
+        );
+        if (!targetUser) {
+          return res.status(404).json({ message: 'Target user not found.' });
+        }
+
+        const previousSubState = buildSubscriptionState(targetUser);
         const historyEntry = {
           status: decision,
           adminId,
@@ -680,14 +857,26 @@ export function createAdminHandlers({
         if (!Array.isArray(existing.decisionHistory)) existing.decisionHistory = [];
         existing.decisionHistory.push(historyEntry);
 
+        if (decision === 'approved') {
+          Object.assign(targetUser, REVOKED_SUBSCRIPTION_FIELDS);
+        }
+        const newSubState = buildSubscriptionState(targetUser);
+
         inMemoryDB.adminAuditLogs.unshift({
           _id: `audit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           adminId,
           adminEmail,
           targetUserId: existing.userId?.toString(),
           action: auditAction,
-          previousState: { status: 'pending' },
-          newState: { status: decision, adminResponse: trimmedResponse },
+          previousState: {
+            status: 'pending',
+            subscription: previousSubState,
+          },
+          newState: {
+            status: decision,
+            adminResponse: trimmedResponse,
+            subscription: newSubState,
+          },
           reason: auditReason,
           metadata: {
             refundRequestId: (existing._id || existing.id).toString(),
@@ -707,15 +896,12 @@ export function createAdminHandlers({
               : 'Refund Request Update',
           message:
             decision === 'approved'
-              ? 'Your administrative refund request has been approved. Note: no automatic money transfer occurs.'
-              : 'Your refund request has been reviewed and rejected.',
+              ? 'Your administrative refund request has been approved. Premium access has been revoked and your account is now on the Free tier (no money transfer occurs).'
+              : 'Your refund request has been reviewed and rejected. Your existing subscription access remains unchanged.',
           read: false,
           createdAt: now,
         });
 
-        const targetUser = (inMemoryDB.users || []).find(
-          (u) => (u._id || u.id)?.toString() === existing.userId?.toString()
-        );
         if (targetUser?.email) {
           Promise.resolve(
             sendRefundDecision({
@@ -730,8 +916,17 @@ export function createAdminHandlers({
         }
 
         return res.json({
-          message: `Refund request ${decision} successfully.`,
+          message:
+            decision === 'approved'
+              ? 'Refund request approved and Premium access revoked.'
+              : 'Refund request rejected.',
           refundRequest: existing,
+          user: {
+            id: (targetUser._id || targetUser.id).toString(),
+            name: targetUser.name,
+            email: targetUser.email,
+            ...newSubState,
+          },
         });
       });
     } catch (error) {

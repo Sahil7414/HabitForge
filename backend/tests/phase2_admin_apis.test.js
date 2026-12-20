@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { protect, requireAdmin } from '../middleware/authMiddleware.js';
 import { createPaymentHandlers } from '../controllers/paymentController.js';
 import { createAdminHandlers } from '../controllers/adminController.js';
+import { getMe } from '../controllers/authController.js';
+import { getUserProfile } from '../controllers/userController.js';
 import { inMemoryDB } from '../config/inMemoryStore.js';
 
 function createMockRes() {
@@ -143,16 +145,33 @@ test('user refund requests validate input, enforce ownership, block duplicate pe
   assert.equal(listU1.body.refundRequests.length, 1);
 });
 
-test('admin refund decision enforces pending-only, writes history/audit/notification, survives email failure, and leaves Premium/Payment untouched', async () => {
+test('admin refund approval revokes Razorpay/admin Premium, handles already-Free, preserves Payment history, and rejects concurrent double-approval', async () => {
   resetStore();
   const admin = makeUser('admin_1', 'admin@habitforge.com', { role: 'admin' });
   const futureExp = new Date(Date.now() + 20 * 86400000);
-  const user = makeUser('u_ref', 'uref@example.com', {
+  const rzpUser = makeUser('u_ref', 'uref@example.com', {
     isPremium: true,
     premiumSource: 'razorpay',
+    premiumSince: new Date(),
     premiumExpiresAt: futureExp,
+    isCancelled: true,
+    cancelledAt: new Date(),
   });
-  inMemoryDB.users.push(admin, user);
+  const adminGrantedUser = makeUser('u_adm_pro', 'admpro@example.com', {
+    isPremium: true,
+    premiumSource: 'admin',
+    premiumSince: new Date(),
+    premiumExpiresAt: futureExp,
+    adminGrantedAt: new Date(),
+    adminGrantedBy: 'admin_1',
+    adminGrantReason: 'QA',
+  });
+  const freeUser = makeUser('u_already_free', 'free2@example.com', {
+    isPremium: false,
+    premiumSource: null,
+  });
+
+  inMemoryDB.users.push(admin, rzpUser, adminGrantedUser, freeUser);
   inMemoryDB.payments.push({
     _id: 'pay_ref_1',
     id: 'pay_ref_1',
@@ -162,19 +181,57 @@ test('admin refund decision enforces pending-only, writes history/audit/notifica
     currency: 'INR',
     status: 'paid',
   });
-  inMemoryDB.refundRequests.push({
-    _id: 'req_1',
-    id: 'req_1',
-    userId: 'u_ref',
-    paymentId: 'pay_ref_1',
-    razorpayPaymentId: 'pay_rzp_ref_1',
-    amount: 99,
-    currency: 'INR',
-    reason: 'Need refund',
-    status: 'pending',
-    decisionHistory: [{ status: 'pending', decidedAt: new Date() }],
-    createdAt: new Date(),
-  });
+  inMemoryDB.refundRequests.push(
+    {
+      _id: 'req_1',
+      id: 'req_1',
+      userId: 'u_ref',
+      paymentId: 'pay_ref_1',
+      razorpayPaymentId: 'pay_rzp_ref_1',
+      amount: 99,
+      currency: 'INR',
+      reason: 'Need refund',
+      status: 'pending',
+      decisionHistory: [{ status: 'pending', decidedAt: new Date() }],
+      createdAt: new Date(),
+    },
+    {
+      _id: 'req_2',
+      id: 'req_2',
+      userId: 'u_adm_pro',
+      paymentId: null,
+      amount: null,
+      currency: 'INR',
+      reason: 'Admin pro refund test',
+      status: 'pending',
+      decisionHistory: [{ status: 'pending', decidedAt: new Date() }],
+      createdAt: new Date(),
+    },
+    {
+      _id: 'req_3',
+      id: 'req_3',
+      userId: 'u_already_free',
+      paymentId: null,
+      amount: null,
+      currency: 'INR',
+      reason: 'Already free user refund',
+      status: 'pending',
+      decisionHistory: [{ status: 'pending', decidedAt: new Date() }],
+      createdAt: new Date(),
+    },
+    {
+      _id: 'req_4',
+      id: 'req_4',
+      userId: 'u_adm_pro',
+      paymentId: null,
+      amount: null,
+      currency: 'INR',
+      reason: 'Reject test',
+      status: 'pending',
+      decisionHistory: [{ status: 'pending', decidedAt: new Date() }],
+      createdAt: new Date(),
+    }
+  );
 
   // Email failure must NOT roll back decision
   const adminHandlers = createAdminHandlers({
@@ -183,48 +240,76 @@ test('admin refund decision enforces pending-only, writes history/audit/notifica
     },
   });
 
-  // Filter pending
-  const listPending = createMockRes();
-  await adminHandlers.getRefundRequestsAdmin({ query: { status: 'pending' } }, listPending);
-  assert.equal(listPending.statusCode, 200);
-  assert.equal(listPending.body.refundRequests.length, 1);
-
-  // Invalid decision -> 400
-  const badDecRes = createMockRes();
-  await adminHandlers.decideRefundRequestAdmin(
-    { user: admin, params: { id: 'req_1' }, body: { decision: 'refunded' } },
-    badDecRes
-  );
-  assert.equal(badDecRes.statusCode, 400);
-
-  // Approve -> 200, writes history, audit log, notification, leaves Premium & Payment untouched
-  const approveRes = createMockRes();
-  await adminHandlers.decideRefundRequestAdmin(
-    {
-      user: admin,
-      params: { id: 'req_1' },
-      body: { decision: 'approved', adminResponse: 'Approved administratively' },
-    },
-    approveRes
-  );
-  assert.equal(approveRes.statusCode, 200);
+  // 1. Concurrent approval on req_1 (Razorpay-paid user): exactly one 200 and one 409, single audit log
+  const conc1 = createMockRes();
+  const conc2 = createMockRes();
+  await Promise.all([
+    adminHandlers.decideRefundRequestAdmin(
+      {
+        user: admin,
+        params: { id: 'req_1' },
+        body: { decision: 'approved', adminResponse: 'Approved administratively' },
+      },
+      conc1
+    ),
+    adminHandlers.decideRefundRequestAdmin(
+      {
+        user: admin,
+        params: { id: 'req_1' },
+        body: { decision: 'approved', adminResponse: 'Duplicate click' },
+      },
+      conc2
+    ),
+  ]);
+  const statuses = [conc1.statusCode, conc2.statusCode].sort();
+  assert.deepEqual(statuses, [200, 409]);
   assert.equal(inMemoryDB.refundRequests[0].status, 'approved');
   assert.equal(inMemoryDB.refundRequests[0].decisionHistory.length, 2);
+  assert.equal(rzpUser.isPremium, false);
+  assert.equal(rzpUser.premiumSource, null);
+  assert.equal(rzpUser.premiumSince, null);
+  assert.equal(rzpUser.premiumExpiresAt, null);
+  assert.equal(rzpUser.isCancelled, false);
+  assert.equal(inMemoryDB.payments[0].status, 'paid'); // Payment history preserved
   assert.equal(inMemoryDB.adminAuditLogs.length, 1);
   assert.equal(inMemoryDB.adminAuditLogs[0].action, 'APPROVE_REFUND');
-  assert.equal(inMemoryDB.adminAuditLogs[0].adminEmail, 'admin@habitforge.com');
+  assert.equal(inMemoryDB.adminAuditLogs[0].previousState.subscription.isPremium, true);
+  assert.equal(inMemoryDB.adminAuditLogs[0].previousState.subscription.premiumSource, 'razorpay');
+  assert.equal(inMemoryDB.adminAuditLogs[0].newState.subscription.isPremium, false);
+  assert.equal(inMemoryDB.adminAuditLogs[0].metadata.refundRequestId, 'req_1');
   assert.equal(inMemoryDB.notifications.length, 1);
-  assert.equal(user.isPremium, true);
-  assert.equal(user.premiumExpiresAt, futureExp);
-  assert.equal(inMemoryDB.payments[0].status, 'paid');
 
-  // Re-deciding already-decided request -> 409
-  const reDecideRes = createMockRes();
+  // 2. Rejecting req_4 leaves adminGrantedUser Premium untouched
+  const rejRes = createMockRes();
   await adminHandlers.decideRefundRequestAdmin(
-    { user: admin, params: { id: 'req_1' }, body: { decision: 'rejected' } },
-    reDecideRes
+    { user: admin, params: { id: 'req_4' }, body: { decision: 'rejected', adminResponse: 'Denied' } },
+    rejRes
   );
-  assert.equal(reDecideRes.statusCode, 409);
+  assert.equal(rejRes.statusCode, 200);
+  assert.equal(adminGrantedUser.isPremium, true);
+  assert.equal(adminGrantedUser.premiumSource, 'admin');
+
+  // 3. Approving req_2 revokes admin-granted Premium
+  const appAdmRes = createMockRes();
+  await adminHandlers.decideRefundRequestAdmin(
+    { user: admin, params: { id: 'req_2' }, body: { decision: 'approved' } },
+    appAdmRes
+  );
+  assert.equal(appAdmRes.statusCode, 200);
+  assert.equal(adminGrantedUser.isPremium, false);
+  assert.equal(adminGrantedUser.premiumSource, null);
+  assert.equal(adminGrantedUser.adminGrantedAt, null);
+
+  // 4. Approving req_3 for already-Free user succeeds and logs Free->Free transition
+  const appFreeRes = createMockRes();
+  await adminHandlers.decideRefundRequestAdmin(
+    { user: admin, params: { id: 'req_3' }, body: { decision: 'approved' } },
+    appFreeRes
+  );
+  assert.equal(appFreeRes.statusCode, 200);
+  assert.equal(freeUser.isPremium, false);
+  assert.equal(inMemoryDB.adminAuditLogs[0].previousState.subscription.isPremium, false);
+  assert.equal(inMemoryDB.adminAuditLogs[0].newState.subscription.isPremium, false);
 });
 
 test('admin subscription controls enforce paid/legacy protections, create no Payment records, and write full audit logs', async () => {
@@ -339,4 +424,62 @@ test('admin subscription controls enforce paid/legacy protections, create no Pay
   assert.equal(auditRes.body.logs[0].previousState.isPremium, true);
   assert.equal(auditRes.body.logs[0].newState.isPremium, false);
   assert.equal(auditRes.body.logs[0].reason, 'Manual downgrade test');
+});
+
+test('refund approval revokes legacy/cancelled future-expiry accounts and /me + /profile consistently report Free', async () => {
+  resetStore();
+  const admin = makeUser('admin_1', 'admin@habitforge.com', { role: 'admin' });
+  const futureExp = new Date(Date.now() + 25 * 86400000);
+  const legacyCancelledUser = makeUser('u_leg_can', 'legcan@example.com', {
+    isPremium: true,
+    premiumSource: null,
+    premiumSince: new Date(Date.now() - 5 * 86400000),
+    premiumExpiresAt: futureExp,
+    isCancelled: true,
+    cancelledAt: new Date(Date.now() - 86400000),
+  });
+
+  inMemoryDB.users.push(admin, legacyCancelledUser);
+  inMemoryDB.refundRequests.push({
+    _id: 'req_leg_1',
+    id: 'req_leg_1',
+    userId: 'u_leg_can',
+    paymentId: null,
+    amount: null,
+    currency: 'INR',
+    reason: 'Legacy cancelled account refund',
+    status: 'pending',
+    decisionHistory: [{ status: 'pending', decidedAt: new Date() }],
+    createdAt: new Date(),
+  });
+
+  const adminHandlers = createAdminHandlers({ sendRefundDecision: async () => {} });
+  const approveRes = createMockRes();
+  await adminHandlers.decideRefundRequestAdmin(
+    { user: admin, params: { id: 'req_leg_1' }, body: { decision: 'approved' } },
+    approveRes
+  );
+
+  assert.equal(approveRes.statusCode, 200);
+  assert.equal(legacyCancelledUser.isPremium, false);
+  assert.equal(legacyCancelledUser.premiumSource, null);
+  assert.equal(legacyCancelledUser.premiumSince, null);
+  assert.equal(legacyCancelledUser.premiumExpiresAt, null);
+  assert.equal(legacyCancelledUser.isCancelled, false);
+  assert.equal(legacyCancelledUser.cancelledAt, null);
+
+  // Verify /auth/me and /users/profile consistently report Free
+  const meRes = createMockRes();
+  await getMe({ user: legacyCancelledUser }, meRes);
+  assert.equal(meRes.statusCode, 200);
+  assert.equal(meRes.body.user.isPremium, false);
+  assert.equal(meRes.body.user.premiumExpiresAt, null);
+  assert.equal(meRes.body.user.isCancelled, false);
+
+  const profRes = createMockRes();
+  await getUserProfile({ user: legacyCancelledUser }, profRes);
+  assert.equal(profRes.statusCode, 200);
+  assert.equal(profRes.body.user.isPremium, false);
+  assert.equal(profRes.body.user.premiumExpiresAt, null);
+  assert.equal(profRes.body.user.isCancelled, false);
 });
