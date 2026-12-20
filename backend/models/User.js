@@ -81,6 +81,25 @@ const userSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
+    premiumSource: {
+      type: String,
+      enum: ['razorpay', 'admin', null],
+      default: null,
+    },
+    adminGrantedAt: {
+      type: Date,
+      default: null,
+    },
+    adminGrantedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    adminGrantReason: {
+      type: String,
+      trim: true,
+      default: null,
+    },
     timezone: {
       type: String,
       default: 'UTC',

@@ -7,6 +7,10 @@ import { getPaymentReceiptEmailHtml } from '../emails/paymentReceipt.js';
 import { getPaymentFailedEmailHtml } from '../emails/paymentFailed.js';
 import { getPremiumExpiredEmailHtml } from '../emails/premiumExpired.js';
 import { getCancellationRequestEmailHtml } from '../emails/cancellationRequest.js';
+import {
+  getRefundDecisionEmailHtml,
+  getRefundDecisionEmailText,
+} from '../emails/refundDecision.js';
 
 function getBrevoClient() {
   if (process.env.BREVO_API_KEY) {
@@ -354,6 +358,59 @@ export async function sendCancellationRequestEmail({ user, paymentId, requestRea
     });
   } catch (err) {
     console.error('[sendCancellationRequestEmail Error]', err.message);
+  }
+}
+
+/**
+ * Send Administrative Refund Request Decision Email (Approved or Rejected; no money transfer)
+ */
+export async function sendRefundDecisionEmail({
+  user,
+  refundRequest,
+  decision,
+  adminResponse = '',
+  dispatcher = sendEmail,
+}) {
+  if (!user || !user.email) return null;
+
+  const normalizedDecision = String(decision || refundRequest?.status || '').toLowerCase();
+  if (!['approved', 'rejected'].includes(normalizedDecision)) {
+    throw new Error(`Invalid refund decision for email: ${decision}`);
+  }
+
+  try {
+    const requestId = (refundRequest?._id || refundRequest?.id || 'N/A').toString();
+    const decidedAt = refundRequest?.reviewedAt ? new Date(refundRequest.reviewedAt) : new Date();
+    const decidedDateStr = format(decidedAt, 'dd MMMM yyyy');
+
+    const payloadData = {
+      userName: user.name || 'HabitForge User',
+      requestId,
+      decision: normalizedDecision,
+      adminResponse: adminResponse || refundRequest?.adminResponse || '',
+      amount: refundRequest?.amount ?? null,
+      currency: refundRequest?.currency || 'INR',
+      razorpayPaymentId: refundRequest?.razorpayPaymentId || '',
+      decidedDateStr,
+    };
+
+    const html = getRefundDecisionEmailHtml(payloadData);
+    const text = getRefundDecisionEmailText(payloadData);
+    const subject =
+      normalizedDecision === 'approved'
+        ? 'HabitForge Refund Request Approved'
+        : 'HabitForge Refund Request Update';
+
+    return await dispatcher({
+      to: user.email,
+      userName: user.name,
+      subject,
+      html,
+      text,
+    });
+  } catch (err) {
+    console.error('[sendRefundDecisionEmail Error]', err.message);
+    return null;
   }
 }
 

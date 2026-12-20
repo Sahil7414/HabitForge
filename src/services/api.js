@@ -116,6 +116,7 @@ export const paymentsAPI = {
     }),
   resendReceipt: (paymentId) => api.post(`/payments/${paymentId}/resend-receipt`),
   submitSupportRequest: (paymentId, reason) => api.post('/payments/support-request', { paymentId, reason }),
+  getMyRefundRequests: () => api.get('/payments/refund-requests'),
 };
 
 export const emailAPI = {
@@ -128,6 +129,10 @@ export const adminAPI = {
   getUsers: (params) => api.get('/admin/users', { params }),
   getUserDetails: (id) => api.get(`/admin/users/${id}`),
   updateUserStatus: (id, status) => api.put(`/admin/users/${id}/status`, { status }),
+  getRefundRequests: (status = 'all') => api.get('/admin/refund-requests', { params: { status } }),
+  decideRefundRequest: (id, data) => api.put(`/admin/refund-requests/${id}/decision`, data),
+  updateUserSubscription: (id, data) => api.put(`/admin/users/${id}/subscription`, data),
+  getAuditLogs: (params) => api.get('/admin/audit-logs', { params }),
 };
 
 

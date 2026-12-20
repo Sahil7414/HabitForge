@@ -154,4 +154,6 @@ export const inMemoryDB = {
   habitLogs: demoLogs,
   friendRequests: [],
   notifications: [],
+  refundRequests: [],
+  adminAuditLogs: [],
 };

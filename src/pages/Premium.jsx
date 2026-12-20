@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
 import AppLayout from '../components/AppLayout';
 import { paymentsAPI } from '../services/api';
@@ -14,6 +14,24 @@ export default function Premium() {
   const [showSupportModal, setShowSupportModal] = useState(false);
   const [supportReason, setSupportReason] = useState('');
   const [requestingSupport, setRequestingSupport] = useState(false);
+  const [refundRequests, setRefundRequests] = useState([]);
+  const [loadingRefunds, setLoadingRefunds] = useState(false);
+
+  const loadRefundRequests = useCallback(async () => {
+    try {
+      setLoadingRefunds(true);
+      const res = await paymentsAPI.getMyRefundRequests();
+      setRefundRequests(res.data?.refundRequests || []);
+    } catch {
+      // Keep existing state on transient error
+    } finally {
+      setLoadingRefunds(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadRefundRequests();
+  }, [loadRefundRequests]);
 
   async function handleGetPremium() {
     if (processing) return;
@@ -64,6 +82,7 @@ export default function Premium() {
       });
       setShowSupportModal(false);
       setSupportReason('');
+      await loadRefundRequests();
     } catch (err) {
       showNotification({
         type: 'deleted',
@@ -384,12 +403,23 @@ export default function Premium() {
             </div>
 
             {isPremiumActive ? (
-              <button
-                onClick={() => setShowCancelModal(true)}
-                className="w-full py-4 rounded-2xl bg-red-500/20 border border-red-500/40 text-red-400 font-extrabold font-geist text-xs tracking-wider uppercase shadow-xl hover:bg-red-500/30 transition-all cursor-pointer"
-              >
-                CANCEL MEMBERSHIP
-              </button>
+              user?.isCancelled ? (
+                <button
+                  disabled
+                  className="w-full py-4 rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-300 font-extrabold font-geist text-xs tracking-wider uppercase cursor-not-allowed"
+                >
+                  {formattedExpiryDate
+                    ? `CANCELLATION SCHEDULED • UNTIL ${formattedExpiryDate.toUpperCase()}`
+                    : 'CANCELLATION SCHEDULED'}
+                </button>
+              ) : (
+                <button
+                  onClick={() => setShowCancelModal(true)}
+                  className="w-full py-4 rounded-2xl bg-red-500/20 border border-red-500/40 text-red-400 font-extrabold font-geist text-xs tracking-wider uppercase shadow-xl hover:bg-red-500/30 transition-all cursor-pointer"
+                >
+                  CANCEL MEMBERSHIP
+                </button>
+              )
             ) : (
               <button
                 onClick={handleGetPremium}
@@ -401,6 +431,89 @@ export default function Premium() {
             )}
           </motion.div>
         </div>
+
+        {/* Submitted Refund & Support Requests */}
+        {(loadingRefunds || refundRequests.length > 0) && (
+          <div className="bg-[#1f1f22] border border-white/5 rounded-3xl p-6 md:p-8 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xl font-bold font-geist text-white">Your Refund Requests</h3>
+                <p className="text-xs text-[#cbc3d7] font-inter mt-1">
+                  Administrative notice: Request approval is an administrative status update only — no automatic money transfer or Razorpay refund is executed.
+                </p>
+              </div>
+              <button
+                onClick={() => setShowSupportModal(true)}
+                className="px-3.5 py-2 rounded-xl bg-white/5 border border-white/10 text-white/80 font-bold text-xs hover:bg-white/10 transition-all cursor-pointer self-start sm:self-auto"
+              >
+                New Request
+              </button>
+            </div>
+
+            {loadingRefunds ? (
+              <div className="text-xs text-[#cbc3d7] py-4">Loading refund requests...</div>
+            ) : (
+              <div className="space-y-3">
+                {refundRequests.map((reqItem) => {
+                  const reqId = reqItem._id || reqItem.id;
+                  const statusColor =
+                    reqItem.status === 'approved'
+                      ? 'bg-[#10b981]/20 border-[#10b981]/40 text-[#10b981]'
+                      : reqItem.status === 'rejected'
+                      ? 'bg-red-500/20 border-red-500/40 text-red-300'
+                      : 'bg-amber-500/20 border-amber-500/40 text-amber-300';
+                  return (
+                    <div
+                      key={reqId}
+                      className="bg-[#131316] border border-white/10 rounded-2xl p-4 space-y-2.5 text-xs font-inter"
+                    >
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2">
+                          <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase border ${statusColor}`}>
+                            {reqItem.status}
+                          </span>
+                          <span className="text-[#cbc3d7]">
+                            Submitted {reqItem.createdAt ? format(new Date(reqItem.createdAt), 'dd MMM yyyy') : 'Recently'}
+                          </span>
+                        </div>
+                        {reqItem.amount != null && (
+                          <span className="font-bold text-white">
+                            ₹{reqItem.amount} {reqItem.currency || 'INR'}
+                          </span>
+                        )}
+                      </div>
+
+                      <p className="text-white/90">
+                        <span className="text-[#cbc3d7]">Reason:</span> {reqItem.reason}
+                      </p>
+
+                      {reqItem.razorpayPaymentId && (
+                        <p className="text-[11px] font-mono text-[#cbc3d7]/80">
+                          Payment Ref: {reqItem.razorpayPaymentId}
+                        </p>
+                      )}
+
+                      {(reqItem.adminResponse || reqItem.reviewedAt) && (
+                        <div className="p-3 rounded-xl bg-white/5 border border-white/10 space-y-1">
+                          {reqItem.adminResponse && (
+                            <p className="text-[#d0bcff]">
+                              <strong>Admin Response:</strong> {reqItem.adminResponse}
+                            </p>
+                          )}
+                          {reqItem.reviewedAt && (
+                            <p className="text-[11px] text-[#cbc3d7]">
+                              Decision Date: {format(new Date(reqItem.reviewedAt), 'dd MMM yyyy, HH:mm')}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Feature Comparison Matrix */}
         <div className="bg-[#1f1f22] border border-white/5 rounded-3xl p-6 md:p-8 space-y-4">

@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import Razorpay from 'razorpay';
 import { format } from 'date-fns';
 import { Payment } from '../models/Payment.js';
+import { RefundRequest } from '../models/RefundRequest.js';
 import { User } from '../models/User.js';
 import { Notification } from '../models/Notification.js';
 import { calculateNewExpiryDate } from '../utils/subscriptionUtils.js';
@@ -754,27 +755,191 @@ export function createPaymentHandlers({
       const { paymentId, reason } = req.body || {};
       const userIdStr = (req.user._id || req.user.id).toString();
 
-      if (paymentId !== undefined && paymentId !== null && `${paymentId}`.trim()) {
-        const lookup = await findPaymentByIdSafe(`${paymentId}`.trim(), userIdStr);
-        if (lookup.errorStatus) {
-          return res
-            .status(lookup.errorStatus)
-            .json({ message: lookup.errorMessage });
+      const trimmedReason = typeof reason === 'string' ? reason.trim() : '';
+      if (!trimmedReason) {
+        return res.status(400).json({
+          error: 'INVALID_REFUND_REASON',
+          message: 'Please provide a reason for your refund request.',
+        });
+      }
+      if (trimmedReason.length > 1000) {
+        return res.status(400).json({
+          error: 'REFUND_REASON_TOO_LONG',
+          message: 'Refund request reason must be 1000 characters or fewer.',
+        });
+      }
+
+      let resolvedPayment = null;
+      const rawPaymentId =
+        paymentId !== undefined && paymentId !== null ? `${paymentId}`.trim() : '';
+
+      if (rawPaymentId) {
+        if (isMongoConnected()) {
+          let found = null;
+          if (mongoose.Types.ObjectId.isValid(rawPaymentId)) {
+            found = await Payment.findById(rawPaymentId);
+          } else {
+            found = await Payment.findOne({ razorpayPaymentId: rawPaymentId });
+          }
+
+          if (!found) {
+            return res.status(404).json({ message: 'Payment record not found' });
+          }
+          if (found.userId.toString() !== userIdStr) {
+            return res.status(403).json({
+              message: 'Forbidden: You do not have permission to access this payment',
+            });
+          }
+          resolvedPayment = found;
+        } else {
+          const found = (inMemoryDB.payments || []).find(
+            (p) =>
+              p._id === rawPaymentId ||
+              p.id === rawPaymentId ||
+              p.razorpayPaymentId === rawPaymentId
+          );
+          if (!found) {
+            return res.status(404).json({ message: 'Payment record not found' });
+          }
+          if (found.userId?.toString() !== userIdStr) {
+            return res.status(403).json({
+              message: 'Forbidden: You do not have permission to access this payment',
+            });
+          }
+          resolvedPayment = found;
         }
+      }
+
+      const now = new Date();
+      let createdRequest;
+
+      if (isMongoConnected()) {
+        const resolvedPaymentObjId = resolvedPayment ? resolvedPayment._id : null;
+        const existingPending = await RefundRequest.findOne({
+          userId: req.user._id,
+          status: 'pending',
+          paymentId: resolvedPaymentObjId,
+        });
+        if (existingPending) {
+          return res.status(409).json({
+            error: 'DUPLICATE_PENDING_REFUND_REQUEST',
+            message: 'You already have a pending refund request for this payment.',
+          });
+        }
+
+        try {
+          createdRequest = await RefundRequest.create({
+            userId: req.user._id,
+            paymentId: resolvedPaymentObjId,
+            razorpayPaymentId: resolvedPayment?.razorpayPaymentId || null,
+            amount: resolvedPayment?.amount ?? null,
+            currency: resolvedPayment?.currency || 'INR',
+            reason: trimmedReason,
+            status: 'pending',
+            decisionHistory: [
+              {
+                status: 'pending',
+                adminId: null,
+                adminEmail: null,
+                note: 'Submitted by user',
+                decidedAt: now,
+              },
+            ],
+          });
+        } catch (createErr) {
+          if (createErr?.code === 11000) {
+            return res.status(409).json({
+              error: 'DUPLICATE_PENDING_REFUND_REQUEST',
+              message: 'You already have a pending refund request for this payment.',
+            });
+          }
+          throw createErr;
+        }
+      } else {
+        if (!inMemoryDB.refundRequests) inMemoryDB.refundRequests = [];
+        const resolvedPaymentIdStr = resolvedPayment
+          ? (resolvedPayment._id || resolvedPayment.id).toString()
+          : null;
+
+        const existingPending = inMemoryDB.refundRequests.find(
+          (r) =>
+            r.userId?.toString() === userIdStr &&
+            r.status === 'pending' &&
+            ((r.paymentId ? r.paymentId.toString() : null) === resolvedPaymentIdStr)
+        );
+        if (existingPending) {
+          return res.status(409).json({
+            error: 'DUPLICATE_PENDING_REFUND_REQUEST',
+            message: 'You already have a pending refund request for this payment.',
+          });
+        }
+
+        const reqId = `ref_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        createdRequest = {
+          _id: reqId,
+          id: reqId,
+          userId: userIdStr,
+          paymentId: resolvedPaymentIdStr,
+          razorpayPaymentId: resolvedPayment?.razorpayPaymentId || null,
+          amount: resolvedPayment?.amount ?? null,
+          currency: resolvedPayment?.currency || 'INR',
+          reason: trimmedReason,
+          status: 'pending',
+          adminResponse: null,
+          reviewedBy: null,
+          reviewedAt: null,
+          decisionHistory: [
+            {
+              status: 'pending',
+              adminId: null,
+              adminEmail: null,
+              note: 'Submitted by user',
+              decidedAt: now,
+            },
+          ],
+          createdAt: now,
+          updatedAt: now,
+        };
+        inMemoryDB.refundRequests.push(createdRequest);
       }
 
       sendCancellationRequestEmail({
         user: req.user,
-        paymentId,
-        requestReason: reason || 'User support request',
+        paymentId: resolvedPayment?.razorpayPaymentId || rawPaymentId || 'N/A',
+        requestReason: trimmedReason,
       }).catch(() => {});
 
-      return res.json({
+      return res.status(201).json({
         message:
           'Your membership support & refund request has been received. Our team will review it within 24 hours.',
+        refundRequest: createdRequest,
       });
     } catch (error) {
       return res.status(500).json({ message: 'Unable to submit support request.' });
+    }
+  };
+
+  // @desc    Get Authenticated User's Own Refund Requests
+  // @route   GET /api/payments/refund-requests
+  const getMyRefundRequests = async (req, res) => {
+    try {
+      const userIdStr = (req.user._id || req.user.id).toString();
+
+      if (isMongoConnected()) {
+        const requests = await RefundRequest.find({ userId: req.user._id })
+          .sort({ createdAt: -1 })
+          .lean();
+        return res.json({ refundRequests: requests });
+      }
+
+      if (!inMemoryDB.refundRequests) inMemoryDB.refundRequests = [];
+      const requests = inMemoryDB.refundRequests
+        .filter((r) => r.userId?.toString() === userIdStr)
+        .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+
+      return res.json({ refundRequests: requests });
+    } catch (error) {
+      return res.status(500).json({ message: 'Unable to load refund requests.' });
     }
   };
 
@@ -985,6 +1150,7 @@ export function createPaymentHandlers({
     getReceipt,
     resendReceipt,
     submitSupportRequest,
+    getMyRefundRequests,
     getBillingHistory,
     handleWebhook,
   };
@@ -997,5 +1163,6 @@ export const verifyPayment = defaultHandlers.verifyPayment;
 export const getReceipt = defaultHandlers.getReceipt;
 export const resendReceipt = defaultHandlers.resendReceipt;
 export const submitSupportRequest = defaultHandlers.submitSupportRequest;
+export const getMyRefundRequests = defaultHandlers.getMyRefundRequests;
 export const getBillingHistory = defaultHandlers.getBillingHistory;
 export const handleWebhook = defaultHandlers.handleWebhook;
